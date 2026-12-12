@@ -79,7 +79,7 @@ export const AuthProvider = ({ children }) => {
       localStorage.removeItem('smartattend_access_token');
       localStorage.removeItem('smartattend_user');
       setUser(null);
-      window.location.href = '/login';
+      window.location.href = '/#/login';
     }
   };
 

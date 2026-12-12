@@ -47,7 +47,7 @@ export const adminApi = {
 
   // Attendance Records & Exports
   getAttendanceSessions: (params) => axiosClient.get('/admin/attendance/sessions', { params }),
-  exportAttendanceCsvUrl: '/api/v1/admin/attendance/export-csv',
+  exportAttendanceCsvUrl: `${import.meta.env.VITE_API_BASE_URL || '/api/v1'}/admin/attendance/export-csv`,
 
   // System
   getAuditLogs: () => axiosClient.get('/admin/audit-logs'),

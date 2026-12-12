@@ -1,7 +1,9 @@
 import axios from 'axios';
 
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
+
 const axiosClient = axios.create({
-  baseURL: '/api/v1',
+  baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -27,10 +29,11 @@ axiosClient.interceptors.response.use(
   (error) => {
     if (error.response && error.response.status === 401) {
       // If unauthorized and not already on the login or landing page, clean up session
-      if (!window.location.pathname.includes('/login') && window.location.pathname !== '/') {
+      const currentRoute = window.location.hash || window.location.pathname;
+      if (!currentRoute.includes('/login') && currentRoute !== '/' && currentRoute !== '#/') {
         localStorage.removeItem('smartattend_access_token');
         localStorage.removeItem('smartattend_user');
-        window.location.href = '/login?expired=true';
+        window.location.href = '/#/login?expired=true';
       }
     }
     const message = error.response?.data?.message || error.message || 'An unexpected error occurred.';
