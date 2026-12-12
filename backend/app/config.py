@@ -24,11 +24,14 @@ class BaseConfig:
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     
     # CORS
-    CORS_ORIGINS = [
-        origin.strip()
-        for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://localhost:3000").split(",")
-        if origin.strip()
-    ]
+    CORS_ORIGINS = list(dict.fromkeys([
+        *(
+            origin.strip()
+            for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://localhost:3000").split(",")
+            if origin.strip()
+        ),
+        "https://campusone-1-okzt.onrender.com",
+    ]))
 
     # Attendance thresholds
     MIN_ATTENDANCE_WARNING_THRESHOLD = float(os.getenv("MIN_ATTENDANCE_WARNING_THRESHOLD", 75.0))
