@@ -10,6 +10,7 @@ export const AdminSwapModal = ({
 }) => {
   const [timetable, setTimetable] = useState([]);
   const [facultyList, setFacultyList] = useState([]);
+  const [subjects, setSubjects] = useState([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -18,6 +19,7 @@ export const AdminSwapModal = ({
   const [formData, setFormData] = useState({
     timetable_entry_id: '',
     substitute_faculty_id: '',
+    substitute_subject_id: '',
     target_date: new Date().toISOString().split('T')[0],
     reason: 'Administrative Substitution / Faculty Busy',
     notes: '',
@@ -34,13 +36,15 @@ export const AdminSwapModal = ({
     setLoading(true);
     setErrorMsg('');
     try {
-      const [timeRes, facRes] = await Promise.all([
+      const [timeRes, facRes, subRes] = await Promise.all([
         adminApi.getTimetable(),
         adminApi.getFaculty(),
+        adminApi.getSubjects(),
       ]);
 
       if (timeRes.success) setTimetable(timeRes.data.timetable || []);
       if (facRes.success) setFacultyList(facRes.data.faculty || []);
+      if (subRes.success) setSubjects(subRes.data.subjects || []);
     } catch (err) {
       setErrorMsg(err.message || 'Failed to load timetable or faculty list.');
     } finally {
@@ -60,14 +64,18 @@ export const AdminSwapModal = ({
     setSuccessMsg('');
 
     try {
-      const res = await adminApi.createSwap({
+      const payload = {
         timetable_entry_id: parseInt(formData.timetable_entry_id),
         substitute_faculty_id: parseInt(formData.substitute_faculty_id),
         target_date: formData.target_date,
         reason: formData.reason,
         notes: formData.notes,
         status: formData.status,
-      });
+      };
+      if (formData.substitute_subject_id) {
+        payload.substitute_subject_id = parseInt(formData.substitute_subject_id);
+      }
+      const res = await adminApi.createSwap(payload);
 
       if (res.success) {
         setSuccessMsg('Lecture substitution assigned and approved successfully!');
@@ -148,7 +156,15 @@ export const AdminSwapModal = ({
             <select
               required
               value={formData.substitute_faculty_id}
-              onChange={(e) => setFormData({ ...formData, substitute_faculty_id: e.target.value })}
+              onChange={(e) => {
+                const facId = e.target.value;
+                const matchedSlot = timetable.find((t) => String(t.faculty_id) === String(facId));
+                setFormData({
+                  ...formData,
+                  substitute_faculty_id: facId,
+                  substitute_subject_id: matchedSlot?.subject_id ? String(matchedSlot.subject_id) : '',
+                });
+              }}
               className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             >
               <option value="">-- Choose Substitute Faculty --</option>
@@ -159,6 +175,24 @@ export const AdminSwapModal = ({
               ))}
             </select>
           </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+            Replacement Subject to be Taught (Optional — auto-selects faculty's subject)
+          </label>
+          <select
+            value={formData.substitute_subject_id}
+            onChange={(e) => setFormData({ ...formData, substitute_subject_id: e.target.value })}
+            className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+          >
+            <option value="">-- Auto-detect / Keep Original Subject --</option>
+            {subjects.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.code} - {s.name}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div>

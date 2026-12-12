@@ -191,13 +191,19 @@ export const FacultyDashboardPage = () => {
 
                     {lec.is_substituted && (
                       <span className="rounded-full bg-purple-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase tracking-wider">
-                        Covering for Prof. {lec.substitute_for}
+                        Swapped • Covering for {lec.substitute_for}
+                        {lec.original_subject_name && lec.original_subject_name !== lec.subject_name
+                          ? ` (was ${lec.original_subject_name})`
+                          : ''}
                       </span>
                     )}
 
                     {lec.is_swapped_away && (
                       <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700 dark:bg-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                        Swapped to Prof. {lec.substitute_faculty_name}
+                        Swapped to {lec.substitute_faculty_name}
+                        {lec.substitute_subject_name && lec.substitute_subject_name !== lec.subject_name
+                          ? ` (${lec.substitute_subject_name})`
+                          : ''}
                       </span>
                     )}
                   </div>

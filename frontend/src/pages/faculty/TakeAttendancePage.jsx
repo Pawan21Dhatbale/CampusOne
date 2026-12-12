@@ -251,6 +251,13 @@ export const TakeAttendancePage = () => {
           </div>
         </div>
 
+        {/* Swapped Lecture Notice */}
+        {lectureInfo?.is_swapped && (
+          <div className="mt-3 rounded-xl bg-purple-50 p-3 text-xs text-purple-900 dark:bg-purple-950/30 dark:text-purple-200 border border-purple-200 dark:border-purple-800">
+            <strong>Swapped Lecture Active:</strong> Conducting <strong>{lectureInfo.subject_name}</strong> ({lectureInfo.faculty_name}) in place of <strong>{lectureInfo.original_subject_name}</strong> ({lectureInfo.original_faculty_name}). Attendance will be recorded under <strong>{lectureInfo.subject_name}</strong>.
+          </div>
+        )}
+
         {/* Absent-First Workflow Explainer Tip */}
         {!isAlreadySubmitted && (
           <div className="mt-4 rounded-xl bg-indigo-50/70 p-3 text-xs text-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200 border border-indigo-100 dark:border-indigo-900/50 flex items-start gap-2">

@@ -2,10 +2,12 @@
 from datetime import datetime, date
 from flask import Blueprint, request
 from flask_jwt_extended import current_user
+from sqlalchemy import or_
 from app.extensions import db
-from app.models.timetable import TimetableEntry
+from app.models.timetable import TimetableEntry, LectureSwap
 from app.models.attendance import AttendanceSession, AttendanceRecord, AttendanceCorrectionRequest
 from app.services.attendance_service import AttendanceService
+from app.services.timetable_service import TimetableService
 from app.utils.decorators import role_required
 from app.utils.response import success_response, error_response
 
@@ -27,16 +29,28 @@ def get_student_dashboard():
     if err:
         return error_response(message=err, status_code=400)
 
-    # Class timetable for today
+    # Class timetable for today (with accepted swaps applied)
     today = date.today()
     day_name = today.strftime("%A")
     today_lectures = []
+    upcoming_swaps = []
     if profile.class_id:
-        today_lectures = (
+        raw_today = (
             TimetableEntry.query
             .filter_by(class_id=profile.class_id, day_of_week=day_name, is_active=True)
             .order_by(TimetableEntry.start_time.asc())
             .all()
+        )
+        for lec in raw_today:
+            lec_dict = lec.to_dict()
+            lec_dict["is_swapped"] = False
+            swap = TimetableService.get_accepted_swap_for_entry_date(lec.id, today)
+            if swap:
+                TimetableService.apply_swap_to_entry_dict(lec_dict, lec, swap)
+            today_lectures.append(lec_dict)
+
+        _, _, upcoming_swaps = TimetableService.get_effective_class_timetable(
+            profile.class_id, week_offset=0
         )
 
     # Recent attendance marks (last 10 records)
@@ -51,14 +65,17 @@ def get_student_dashboard():
 
     recent_marks = []
     for r in recent_records:
-        entry = r.session.timetable_entry
+        session = r.session
+        eff_sub = session.effective_subject if session else None
+        eff_fac = session.effective_faculty if session else None
+        entry = session.timetable_entry if session else None
         recent_marks.append({
             "id": r.id,
-            "date": r.session.lecture_date.isoformat(),
+            "date": session.lecture_date.isoformat(),
             "status": r.status,
-            "subject_code": entry.subject.code if entry and entry.subject else "N/A",
-            "subject_name": entry.subject.name if entry and entry.subject else "N/A",
-            "faculty_name": entry.faculty.user.full_name if entry and entry.faculty and entry.faculty.user else "Faculty",
+            "subject_code": eff_sub.code if eff_sub else "N/A",
+            "subject_name": eff_sub.name if eff_sub else "N/A",
+            "faculty_name": eff_fac.user.full_name if eff_fac and eff_fac.user else "Faculty",
             "start_time": entry.start_time.strftime("%H:%M") if entry and entry.start_time else "",
             "end_time": entry.end_time.strftime("%H:%M") if entry and entry.end_time else "",
         })
@@ -67,7 +84,8 @@ def get_student_dashboard():
         data={
             "student": profile.to_dict(),
             "summary": summary,
-            "today_lectures": [l.to_dict() for l in today_lectures],
+            "today_lectures": today_lectures,
+            "upcoming_swaps": upcoming_swaps,
             "recent_records": recent_marks,
         },
         message="Student dashboard loaded successfully."
@@ -113,7 +131,12 @@ def get_attendance_history():
     )
 
     if subject_id:
-        query = query.filter(TimetableEntry.subject_id == subject_id)
+        query = query.filter(
+            or_(
+                AttendanceSession.actual_subject_id == subject_id,
+                (AttendanceSession.actual_subject_id.is_(None)) & (TimetableEntry.subject_id == subject_id),
+            )
+        )
     if status_filter:
         query = query.filter(AttendanceRecord.status == status_filter.upper())
     if start_date_str:
@@ -133,16 +156,19 @@ def get_attendance_history():
 
     result = []
     for r in records:
-        entry = r.session.timetable_entry
+        session = r.session
+        entry = session.timetable_entry if session else None
+        eff_sub = session.effective_subject if session else None
+        eff_fac = session.effective_faculty if session else None
         result.append({
             "id": r.id,
             "session_id": r.session_id,
-            "date": r.session.lecture_date.isoformat(),
+            "date": session.lecture_date.isoformat(),
             "status": r.status,
-            "subject_id": entry.subject_id if entry else None,
-            "subject_code": entry.subject.code if entry and entry.subject else "N/A",
-            "subject_name": entry.subject.name if entry and entry.subject else "N/A",
-            "faculty_name": entry.faculty.user.full_name if entry and entry.faculty and entry.faculty.user else "Faculty",
+            "subject_id": eff_sub.id if eff_sub else None,
+            "subject_code": eff_sub.code if eff_sub else "N/A",
+            "subject_name": eff_sub.name if eff_sub else "N/A",
+            "faculty_name": eff_fac.user.full_name if eff_fac and eff_fac.user else "Faculty",
             "start_time": entry.start_time.strftime("%H:%M") if entry and entry.start_time else "",
             "end_time": entry.end_time.strftime("%H:%M") if entry and entry.end_time else "",
             "room_number": entry.room_number if entry else "",
@@ -158,20 +184,22 @@ def get_attendance_history():
 @student_bp.route("/timetable", methods=["GET"])
 @role_required("student")
 def get_student_timetable():
-    """Returns the weekly timetable for the student's enrolled class."""
+    """Returns the weekly timetable for the student's enrolled class with active swaps applied."""
     profile = current_user.student_profile
     if not profile or not profile.class_id:
         return error_response(message="Student is not assigned to any class.", status_code=400)
 
-    entries = (
-        TimetableEntry.query
-        .filter_by(class_id=profile.class_id, is_active=True)
-        .order_by(TimetableEntry.day_of_week, TimetableEntry.start_time)
-        .all()
+    week_offset = request.args.get("week_offset", default=0, type=int)
+    timetable, week_dates, upcoming_swaps = TimetableService.get_effective_class_timetable(
+        profile.class_id, week_offset=week_offset
     )
 
     return success_response(
-        data={"timetable": [e.to_dict() for e in entries]},
+        data={
+            "timetable": timetable,
+            "week_dates": week_dates,
+            "upcoming_swaps": upcoming_swaps,
+        },
         message="Class timetable retrieved successfully."
     )
 

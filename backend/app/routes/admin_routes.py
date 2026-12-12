@@ -4,7 +4,7 @@ import io
 from datetime import datetime, date, timedelta
 from flask import Blueprint, request, Response
 from flask_jwt_extended import current_user
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from app.extensions import db
 from app.models.user import User, StudentProfile, FacultyProfile, ParentProfile, ParentStudentRelationship
 from app.models.academic import AcademicYear, Semester, Class, Subject, StudentEnrollment, FacultySubjectAssignment
@@ -800,7 +800,12 @@ def list_attendance_sessions():
     if class_id:
         query = query.filter(TimetableEntry.class_id == class_id)
     if subject_id:
-        query = query.filter(TimetableEntry.subject_id == subject_id)
+        query = query.filter(
+            or_(
+                AttendanceSession.actual_subject_id == subject_id,
+                (AttendanceSession.actual_subject_id.is_(None)) & (TimetableEntry.subject_id == subject_id),
+            )
+        )
     if date_str:
         try:
             target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
@@ -835,10 +840,11 @@ def export_attendance_csv():
     for r in records:
         s = r.session
         entry = s.timetable_entry if s else None
+        eff_sub = s.effective_subject if s else None
         writer.writerow([
             s.lecture_date.isoformat() if s else "",
-            entry.subject.code if entry and entry.subject else "",
-            entry.subject.name if entry and entry.subject else "",
+            eff_sub.code if eff_sub else "",
+            eff_sub.name if eff_sub else "",
             entry.class_ref.code if entry and entry.class_ref else "",
             entry.class_ref.section if entry and entry.class_ref else "",
             r.student.roll_number if r.student else "",
@@ -1370,6 +1376,7 @@ def admin_create_swap():
     reason = (data.get("reason") or "Administrative Reassignment / Substitution").strip()
     notes = data.get("notes")
     status = (data.get("status") or "ACCEPTED").upper()
+    explicit_sub_subject_id = data.get("substitute_subject_id")
 
     if not timetable_entry_id or not substitute_faculty_id or not target_date_str:
         return error_response(
@@ -1390,10 +1397,17 @@ def admin_create_swap():
     except ValueError:
         return error_response(message="Invalid target date format. Expected YYYY-MM-DD.", status_code=400)
 
+    resolved_sub_subject_id = TimetableService.resolve_substitute_subject_id(
+        substitute_faculty_id=substitute.id,
+        class_id=entry.class_id,
+        explicit_subject_id=explicit_sub_subject_id,
+    )
+
     swap = LectureSwap(
         timetable_entry_id=entry.id,
         requesting_faculty_id=entry.faculty_id,
         substitute_faculty_id=substitute.id,
+        substitute_subject_id=resolved_sub_subject_id,
         target_date=target_date,
         reason=reason,
         notes=notes,
@@ -1403,10 +1417,12 @@ def admin_create_swap():
     db.session.commit()
 
     if substitute.user_id:
+        orig_sub = entry.subject.name if entry.subject else "a lecture"
+        new_sub = swap.substitute_subject.name if swap.substitute_subject else orig_sub
         NotificationService.notify(
             user_id=substitute.user_id,
             title="Lecture Substitution Assigned",
-            message=f"Administrator has assigned you as substitute for {entry.subject.name if entry.subject else 'a lecture'} on {target_date_str}.",
+            message=f"Administrator assigned you to take {new_sub} in place of {orig_sub} on {target_date_str}.",
             notification_type="LECTURE_SWAP_ASSIGNED",
             data={"swap_id": swap.id}
         )
@@ -1442,6 +1458,12 @@ def admin_update_swap_status(id):
         return error_response(message="Invalid status. Must be ACCEPTED, REJECTED, CANCELLED, or PENDING.", status_code=400)
 
     swap.status = new_status
+    if new_status == "ACCEPTED" and not swap.substitute_subject_id:
+        entry_cls_id = swap.timetable_entry.class_id if swap.timetable_entry else None
+        swap.substitute_subject_id = TimetableService.resolve_substitute_subject_id(
+            substitute_faculty_id=swap.substitute_faculty_id,
+            class_id=entry_cls_id,
+        )
     if notes:
         swap.notes = (swap.notes or "") + f" [Admin: {notes}]"
 

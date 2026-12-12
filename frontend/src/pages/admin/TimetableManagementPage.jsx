@@ -413,6 +413,11 @@ export const TimetableManagementPage = () => {
                           <div className="font-semibold text-slate-900 dark:text-white">
                             {s.entry?.subject_name}
                           </div>
+                          {s.substitute_subject_name && s.substitute_subject_name !== s.entry?.subject_name && (
+                            <div className="text-[11px] font-semibold text-purple-700 dark:text-purple-300">
+                              &rarr; {s.substitute_subject_name} ({s.substitute_subject_code})
+                            </div>
+                          )}
                           <span className="text-[10px] text-slate-400">
                             {s.entry?.class_code} - Sec {s.entry?.section}
                           </span>

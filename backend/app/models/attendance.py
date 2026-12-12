@@ -17,6 +17,8 @@ class AttendanceSession(db.Model):
     actual_end_time = db.Column(db.Time, nullable=True)
     status = db.Column(db.String(20), default="FINALIZED", nullable=False)  # 'SCHEDULED', 'FINALIZED', 'CANCELLED'
     submitted_by_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    actual_subject_id = db.Column(db.Integer, db.ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True)
+    actual_faculty_id = db.Column(db.Integer, db.ForeignKey("faculty_profiles.id", ondelete="SET NULL"), nullable=True)
     submitted_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=True)
     submission_notes = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
@@ -25,14 +27,31 @@ class AttendanceSession(db.Model):
     # Relationships
     timetable_entry = db.relationship("TimetableEntry", back_populates="attendance_sessions")
     submitted_by = db.relationship("User", foreign_keys=[submitted_by_id])
+    actual_subject = db.relationship("Subject", foreign_keys=[actual_subject_id])
+    actual_faculty = db.relationship("FacultyProfile", foreign_keys=[actual_faculty_id])
     records = db.relationship("AttendanceRecord", back_populates="session", cascade="all, delete-orphan")
     correction_requests = db.relationship("AttendanceCorrectionRequest", back_populates="session", cascade="all, delete-orphan")
+
+    @property
+    def effective_subject(self):
+        return self.actual_subject or (self.timetable_entry.subject if self.timetable_entry else None)
+
+    @property
+    def effective_faculty(self):
+        return self.actual_faculty or (self.timetable_entry.faculty if self.timetable_entry else None)
 
     def to_dict(self, include_records=False):
         total_students = len(self.records) if self.records else 0
         present_count = sum(1 for r in self.records if r.status == "PRESENT") if self.records else 0
         absent_count = sum(1 for r in self.records if r.status == "ABSENT") if self.records else 0
         percentage = round((present_count / total_students * 100), 2) if total_students > 0 else 0.0
+
+        eff_sub = self.effective_subject
+        eff_fac = self.effective_faculty
+        is_swapped = bool(
+            (self.actual_subject_id and self.timetable_entry and self.actual_subject_id != self.timetable_entry.subject_id)
+            or (self.actual_faculty_id and self.timetable_entry and self.actual_faculty_id != self.timetable_entry.faculty_id)
+        )
 
         data = {
             "id": self.id,
@@ -43,12 +62,14 @@ class AttendanceSession(db.Model):
             "submitted_by_name": self.submitted_by.full_name if self.submitted_by else None,
             "submitted_at": self.submitted_at.isoformat() if self.submitted_at else None,
             "submission_notes": self.submission_notes,
-            "subject_name": self.timetable_entry.subject.name if self.timetable_entry and self.timetable_entry.subject else None,
-            "subject_code": self.timetable_entry.subject.code if self.timetable_entry and self.timetable_entry.subject else None,
+            "subject_id": eff_sub.id if eff_sub else None,
+            "subject_name": eff_sub.name if eff_sub else None,
+            "subject_code": eff_sub.code if eff_sub else None,
             "class_name": self.timetable_entry.class_ref.name if self.timetable_entry and self.timetable_entry.class_ref else None,
             "class_code": self.timetable_entry.class_ref.code if self.timetable_entry and self.timetable_entry.class_ref else None,
             "section": self.timetable_entry.class_ref.section if self.timetable_entry and self.timetable_entry.class_ref else None,
-            "faculty_name": self.timetable_entry.faculty.user.full_name if self.timetable_entry and self.timetable_entry.faculty and self.timetable_entry.faculty.user else None,
+            "faculty_name": eff_fac.user.full_name if eff_fac and eff_fac.user else None,
+            "is_swapped": is_swapped,
             "start_time": self.timetable_entry.start_time.strftime("%H:%M") if self.timetable_entry and self.timetable_entry.start_time else None,
             "end_time": self.timetable_entry.end_time.strftime("%H:%M") if self.timetable_entry and self.timetable_entry.end_time else None,
             "room_number": self.timetable_entry.room_number if self.timetable_entry else None,

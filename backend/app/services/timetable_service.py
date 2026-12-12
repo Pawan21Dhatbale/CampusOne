@@ -1,6 +1,6 @@
 """Timetable conflict detection and scheduling service."""
-from datetime import time, datetime
-from app.models.timetable import TimetableEntry
+from datetime import time, datetime, date, timedelta
+from app.models.timetable import TimetableEntry, LectureSwap
 
 
 class TimetableService:
@@ -178,3 +178,210 @@ class TimetableService:
 
         db.session.commit()
         return generated_entries, None
+
+    @staticmethod
+    def get_faculty_subjects(faculty_id: int) -> list:
+        """Returns unique active subjects taught by a faculty member across assignments and timetable."""
+        from app.models.academic import FacultySubjectAssignment, Subject
+
+        subjects_by_id = {}
+        assignments = FacultySubjectAssignment.query.filter_by(
+            faculty_id=faculty_id, is_active=True
+        ).all()
+        for a in assignments:
+            if a.subject and a.subject.is_active:
+                subjects_by_id[a.subject.id] = a.subject
+
+        entries = TimetableEntry.query.filter_by(
+            faculty_id=faculty_id, is_active=True
+        ).all()
+        for e in entries:
+            if e.subject and e.subject.is_active and e.subject.id not in subjects_by_id:
+                subjects_by_id[e.subject.id] = e.subject
+
+        return sorted(
+            [
+                {"id": s.id, "code": s.code, "name": s.name}
+                for s in subjects_by_id.values()
+            ],
+            key=lambda item: item["code"] or "",
+        )
+
+    @staticmethod
+    def resolve_substitute_subject_id(
+        substitute_faculty_id: int,
+        class_id: int = None,
+        explicit_subject_id: int = None,
+    ):
+        """Resolves the subject taught by the substitute faculty, preferring explicit choice or class assignment."""
+        from app.models.academic import FacultySubjectAssignment, Subject
+
+        if explicit_subject_id:
+            sub = Subject.query.get(explicit_subject_id)
+            if sub:
+                return sub.id
+
+        if class_id:
+            assignment = FacultySubjectAssignment.query.filter_by(
+                faculty_id=substitute_faculty_id, class_id=class_id, is_active=True
+            ).first()
+            if assignment:
+                return assignment.subject_id
+
+            entry = TimetableEntry.query.filter_by(
+                faculty_id=substitute_faculty_id, class_id=class_id, is_active=True
+            ).first()
+            if entry:
+                return entry.subject_id
+
+        assignment = FacultySubjectAssignment.query.filter_by(
+            faculty_id=substitute_faculty_id, is_active=True
+        ).first()
+        if assignment:
+            return assignment.subject_id
+
+        entry = TimetableEntry.query.filter_by(
+            faculty_id=substitute_faculty_id, is_active=True
+        ).first()
+        return entry.subject_id if entry else None
+
+    @staticmethod
+    def get_week_dates(week_offset: int = 0, ref_date: date = None):
+        """Returns mapping of Monday..Saturday day names to dates for the requested week."""
+        today = ref_date or date.today()
+        # On Sunday with default offset 0, show the upcoming Mon-Sat week.
+        if today.weekday() == 6 and week_offset == 0:
+            monday = today + timedelta(days=1)
+        else:
+            monday = today - timedelta(days=today.weekday()) + timedelta(weeks=week_offset)
+
+        day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+        week_dates = {
+            day_name: monday + timedelta(days=idx)
+            for idx, day_name in enumerate(day_names)
+        }
+        return week_dates, monday, week_dates["Saturday"]
+
+    @staticmethod
+    def get_accepted_swap_for_entry_date(timetable_entry_id: int, target_date: date):
+        """Returns the accepted LectureSwap for a given timetable entry and date, if any."""
+        return (
+            LectureSwap.query.filter_by(
+                timetable_entry_id=timetable_entry_id,
+                target_date=target_date,
+                status="ACCEPTED",
+            )
+            .order_by(LectureSwap.id.desc())
+            .first()
+        )
+
+    @staticmethod
+    def apply_swap_to_entry_dict(entry_dict: dict, entry: TimetableEntry, swap: LectureSwap) -> dict:
+        """Applies an accepted LectureSwap's faculty and subject onto a serialized TimetableEntry dict."""
+        orig_sub_name = entry.subject.name if entry.subject else None
+        orig_sub_code = entry.subject.code if entry.subject else None
+        orig_fac_name = entry.faculty.user.full_name if entry.faculty and entry.faculty.user else None
+
+        eff_subject = swap.substitute_subject or entry.subject
+        eff_faculty = swap.substitute_faculty or entry.faculty
+        eff_sub_name = eff_subject.name if eff_subject else entry_dict.get("subject_name")
+        eff_sub_code = eff_subject.code if eff_subject else entry_dict.get("subject_code")
+        eff_fac_name = eff_faculty.user.full_name if eff_faculty and eff_faculty.user else entry_dict.get("faculty_name")
+
+        entry_dict.update({
+            "subject_id": eff_subject.id if eff_subject else entry.subject_id,
+            "subject_code": eff_sub_code,
+            "subject_name": eff_sub_name,
+            "faculty_id": eff_faculty.id if eff_faculty else entry.faculty_id,
+            "faculty_name": eff_fac_name,
+            "is_swapped": True,
+            "swap_id": swap.id,
+            "swap_date": swap.target_date.isoformat() if swap.target_date else None,
+            "original_subject_id": entry.subject_id,
+            "original_subject_code": orig_sub_code,
+            "original_subject_name": orig_sub_name,
+            "original_faculty_id": entry.faculty_id,
+            "original_faculty_name": orig_fac_name,
+            "swap_notice": (
+                f"{eff_fac_name} ({eff_sub_name}) in place of "
+                f"{orig_fac_name} ({orig_sub_name})"
+            ),
+        })
+        return entry_dict
+
+    @staticmethod
+    def get_effective_class_timetable(class_id: int, week_offset: int = 0):
+        """
+        Returns weekly timetable entries for a class with accepted lecture swaps
+        applied to the corresponding dates in that week, plus upcoming swaps.
+        """
+        entries = (
+            TimetableEntry.query
+            .filter_by(class_id=class_id, is_active=True)
+            .order_by(TimetableEntry.day_of_week, TimetableEntry.start_time)
+            .all()
+        )
+        week_dates, monday, saturday = TimetableService.get_week_dates(week_offset=week_offset)
+        entry_ids = [e.id for e in entries]
+
+        swap_by_key = {}
+        upcoming_swaps = []
+        if entry_ids:
+            week_swaps = (
+                LectureSwap.query
+                .filter(
+                    LectureSwap.timetable_entry_id.in_(entry_ids),
+                    LectureSwap.status == "ACCEPTED",
+                    LectureSwap.target_date >= monday,
+                    LectureSwap.target_date <= saturday,
+                )
+                .order_by(LectureSwap.id.asc())
+                .all()
+            )
+            for s in week_swaps:
+                swap_by_key[(s.timetable_entry_id, s.target_date)] = s
+
+            today = date.today()
+            upcoming_rows = (
+                LectureSwap.query
+                .filter(
+                    LectureSwap.timetable_entry_id.in_(entry_ids),
+                    LectureSwap.status == "ACCEPTED",
+                    LectureSwap.target_date >= today,
+                )
+                .order_by(LectureSwap.target_date.asc(), LectureSwap.id.asc())
+                .all()
+            )
+            for s in upcoming_rows:
+                e = s.timetable_entry
+                eff_sub = s.substitute_subject or (e.subject if e else None)
+                sub_fac_name = s.substitute_faculty.user.full_name if s.substitute_faculty and s.substitute_faculty.user else None
+                req_fac_name = s.requesting_faculty.user.full_name if s.requesting_faculty and s.requesting_faculty.user else None
+                upcoming_swaps.append({
+                    "id": s.id,
+                    "target_date": s.target_date.isoformat(),
+                    "day_of_week": e.day_of_week if e else None,
+                    "start_time": e.start_time.strftime("%H:%M") if e and e.start_time else None,
+                    "end_time": e.end_time.strftime("%H:%M") if e and e.end_time else None,
+                    "room_number": e.room_number if e else None,
+                    "original_subject_code": e.subject.code if e and e.subject else None,
+                    "original_subject_name": e.subject.name if e and e.subject else None,
+                    "original_faculty_name": req_fac_name,
+                    "new_subject_code": eff_sub.code if eff_sub else None,
+                    "new_subject_name": eff_sub.name if eff_sub else None,
+                    "new_faculty_name": sub_fac_name,
+                })
+
+        result = []
+        for entry in entries:
+            item = entry.to_dict()
+            slot_date = week_dates.get(entry.day_of_week)
+            item["date"] = slot_date.isoformat() if slot_date else None
+            item["is_swapped"] = False
+            swap = swap_by_key.get((entry.id, slot_date)) if slot_date else None
+            if swap:
+                TimetableService.apply_swap_to_entry_dict(item, entry, swap)
+            result.append(item)
+
+        week_dates_iso = {day: d.isoformat() for day, d in week_dates.items()}
+        return result, week_dates_iso, upcoming_swaps

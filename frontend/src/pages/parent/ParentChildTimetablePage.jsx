@@ -9,6 +9,8 @@ export const ParentChildTimetablePage = () => {
   const [children, setChildren] = useState([]);
   const [selectedChildId, setSelectedChildId] = useState('');
   const [timetable, setTimetable] = useState([]);
+  const [weekDates, setWeekDates] = useState({});
+  const [weekOffset, setWeekOffset] = useState(0);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -19,7 +21,7 @@ export const ParentChildTimetablePage = () => {
     if (selectedChildId) {
       loadTimetable(selectedChildId);
     }
-  }, [selectedChildId]);
+  }, [selectedChildId, weekOffset]);
 
   const loadChildren = async () => {
     try {
@@ -39,9 +41,10 @@ export const ParentChildTimetablePage = () => {
   const loadTimetable = async (childId) => {
     setLoading(true);
     try {
-      const res = await parentApi.getChildTimetable(childId);
+      const res = await parentApi.getChildTimetable(childId, { week_offset: weekOffset });
       if (res.success && res.data) {
         setTimetable(res.data.timetable || []);
+        setWeekDates(res.data.week_dates || {});
       }
     } catch (err) {
       console.error(err);
@@ -62,19 +65,41 @@ export const ParentChildTimetablePage = () => {
           </p>
         </div>
 
-        {children.length > 1 && (
-          <select
-            value={selectedChildId}
-            onChange={(e) => setSelectedChildId(e.target.value)}
-            className="rounded-xl border border-sky-300 bg-white px-3 py-1.5 text-xs font-bold text-sky-900 dark:border-sky-800 dark:bg-slate-900 dark:text-white"
-          >
-            {children.map((c) => (
-              <option key={c.student_profile_id} value={c.student_profile_id}>
-                {c.full_name} ({c.roll_number})
-              </option>
-            ))}
-          </select>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setWeekOffset(0)}
+              className={`rounded-lg px-3 py-1 text-xs font-bold transition ${
+                weekOffset === 0 ? 'bg-sky-600 text-white' : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              This Week
+            </button>
+            <button
+              type="button"
+              onClick={() => setWeekOffset(1)}
+              className={`rounded-lg px-3 py-1 text-xs font-bold transition ${
+                weekOffset === 1 ? 'bg-sky-600 text-white' : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Next Week
+            </button>
+          </div>
+          {children.length > 1 && (
+            <select
+              value={selectedChildId}
+              onChange={(e) => setSelectedChildId(e.target.value)}
+              className="rounded-xl border border-sky-300 bg-white px-3 py-1.5 text-xs font-bold text-sky-900 dark:border-sky-800 dark:bg-slate-900 dark:text-white"
+            >
+              {children.map((c) => (
+                <option key={c.student_profile_id} value={c.student_profile_id}>
+                  {c.full_name} ({c.roll_number})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
 
       {loading ? (
@@ -93,6 +118,9 @@ export const ParentChildTimetablePage = () => {
                   <span className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
                     <Calendar className="h-4 w-4 text-sky-500" />
                     {day}
+                    {weekDates[day] && (
+                      <span className="text-[10px] font-medium text-slate-400">({weekDates[day]})</span>
+                    )}
                   </span>
                   <span className="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full">
                     {dayEntries.length} lectures
@@ -106,15 +134,31 @@ export const ParentChildTimetablePage = () => {
                     dayEntries.map((e) => (
                       <div
                         key={e.id}
-                        className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/40"
+                        className={`rounded-xl border p-3 text-xs ${
+                          e.is_swapped
+                            ? 'border-purple-300 bg-purple-50/70 dark:border-purple-800 dark:bg-purple-950/25'
+                            : 'border-slate-100 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40'
+                        }`}
                       >
                         <div>
-                          <span className="font-mono text-[10px] font-bold text-sky-600 dark:text-sky-400">
-                            {e.subject_code}
-                          </span>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[10px] font-bold text-sky-600 dark:text-sky-400">
+                              {e.subject_code}
+                            </span>
+                            {e.is_swapped && (
+                              <span className="rounded-full bg-purple-600 px-2 py-0.5 text-[9px] font-bold text-white uppercase">
+                                Swapped
+                              </span>
+                            )}
+                          </div>
                           <h4 className="font-bold text-slate-900 dark:text-white mt-0.5">
                             {e.subject_name}
                           </h4>
+                          {e.is_swapped && (
+                            <p className="text-[10px] font-semibold text-purple-700 dark:text-purple-300 mt-0.5">
+                              In place of {e.original_faculty_name} ({e.original_subject_name})
+                            </p>
+                          )}
                         </div>
 
                         <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">

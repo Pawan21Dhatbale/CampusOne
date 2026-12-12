@@ -18,6 +18,8 @@ const daysOfWeek = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Sat
 
 export const FacultyTimetablePage = () => {
   const [timetable, setTimetable] = useState([]);
+  const [weekDates, setWeekDates] = useState({});
+  const [weekOffset, setWeekOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [isCsvModalOpen, setIsCsvModalOpen] = useState(false);
   const [isSwapModalOpen, setIsSwapModalOpen] = useState(false);
@@ -29,14 +31,15 @@ export const FacultyTimetablePage = () => {
 
   useEffect(() => {
     loadTimetable();
-  }, []);
+  }, [weekOffset]);
 
   const loadTimetable = async () => {
     setLoading(true);
     try {
-      const res = await facultyApi.getTimetable();
+      const res = await facultyApi.getTimetable({ week_offset: weekOffset });
       if (res.success && res.data) {
         setTimetable(res.data.timetable || []);
+        setWeekDates(res.data.week_dates || {});
       }
     } catch (err) {
       console.error(err);
@@ -65,7 +68,31 @@ export const FacultyTimetablePage = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setWeekOffset(0)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                weekOffset === 0
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              This Week
+            </button>
+            <button
+              type="button"
+              onClick={() => setWeekOffset(1)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                weekOffset === 1
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              Next Week
+            </button>
+          </div>
           <button
             onClick={() => setIsCsvModalOpen(true)}
             className="inline-flex items-center gap-2 rounded-xl border border-indigo-600 bg-indigo-50 px-3.5 py-2.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100 transition dark:bg-indigo-950/40 dark:border-indigo-500 dark:text-indigo-300"
@@ -87,7 +114,8 @@ export const FacultyTimetablePage = () => {
       <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
         {daysOfWeek.map((day) => {
           const dayEntries = timetable.filter((t) => t.day_of_week === day);
-          const isToday = day === todayDayName;
+          const dayDateStr = weekDates[day];
+          const isToday = dayDateStr ? dayDateStr === todayDate : (weekOffset === 0 && day === todayDayName);
 
           return (
             <div
@@ -102,6 +130,11 @@ export const FacultyTimetablePage = () => {
                 <span className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
                   <Calendar className={`h-4 w-4 ${isToday ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400'}`} />
                   {day}
+                  {dayDateStr && (
+                    <span className="text-[10px] font-medium text-slate-400">
+                      ({dayDateStr})
+                    </span>
+                  )}
                   {isToday && (
                     <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase">
                       Today
@@ -119,19 +152,47 @@ export const FacultyTimetablePage = () => {
                 ) : (
                   dayEntries.map((e) => (
                     <div
-                      key={e.id}
-                      className="group rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/40"
+                      key={`${e.id}-${e.is_substituted ? 'sub' : 'reg'}`}
+                      className={`group rounded-xl border p-3 text-xs ${
+                        e.is_substituted
+                          ? 'border-purple-300 bg-purple-50/60 dark:border-purple-800 dark:bg-purple-950/25'
+                          : e.is_swapped_away
+                          ? 'border-slate-200 bg-slate-100/70 opacity-75 dark:border-slate-800 dark:bg-slate-800/20'
+                          : 'border-slate-100 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40'
+                      }`}
                     >
-                      <div className="flex items-start justify-between">
+                      <div className="flex items-start justify-between gap-2">
                         <div>
-                          <span className="font-mono text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
-                            {e.subject_code}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                              {e.subject_code}
+                            </span>
+                            {e.is_substituted && (
+                              <span className="rounded-full bg-purple-600 px-1.5 py-0.5 text-[9px] font-bold text-white uppercase">
+                                Swapped In
+                              </span>
+                            )}
+                            {e.is_swapped_away && (
+                              <span className="rounded-full bg-slate-300 px-1.5 py-0.5 text-[9px] font-bold text-slate-800 dark:bg-slate-700 dark:text-slate-200 uppercase">
+                                Swapped Out
+                              </span>
+                            )}
+                          </div>
                           <h4 className="font-bold text-slate-900 dark:text-white mt-0.5">
                             {e.subject_name}
                           </h4>
+                          {e.is_substituted && (
+                            <p className="text-[10px] font-medium text-purple-700 dark:text-purple-300 mt-0.5">
+                              In place of {e.substitute_for} ({e.original_subject_name})
+                            </p>
+                          )}
+                          {e.is_swapped_away && (
+                            <p className="text-[10px] font-medium text-slate-600 dark:text-slate-400 mt-0.5">
+                              Taken by {e.substitute_faculty_name} ({e.substitute_subject_name || e.subject_name})
+                            </p>
+                          )}
                         </div>
-                        <span className="font-bold bg-white dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px]">
+                        <span className="font-bold bg-white dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] shrink-0">
                           {e.class_code} - Sec {e.section}
                         </span>
                       </div>
@@ -149,17 +210,25 @@ export const FacultyTimetablePage = () => {
 
                       {/* Quick swap button and attendance action */}
                       <div className="mt-3 pt-2 border-t border-slate-200/60 dark:border-slate-700/60 flex items-center justify-between">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenSwapForLecture(e)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 transition"
-                          title="Busy? Swap this lecture with a colleague"
-                        >
-                          <ArrowLeftRight className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
-                          <span>Swap</span>
-                        </button>
+                        {!e.is_swapped_away && !e.is_substituted ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSwapForLecture(e)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 transition"
+                            title="Busy? Swap this lecture with a colleague"
+                          >
+                            <ArrowLeftRight className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+                            <span>Swap</span>
+                          </button>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-purple-600 dark:text-purple-400">
+                            {e.is_swapped_away ? 'Covered' : 'Substitute Slot'}
+                          </span>
+                        )}
 
-                        {isToday ? (
+                        {e.is_swapped_away ? (
+                          <span className="text-[10px] text-slate-400 font-medium">Swapped</span>
+                        ) : isToday ? (
                           <div className="flex items-center gap-2">
                             {e.attendance_taken_today ? (
                               <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">

@@ -68,21 +68,21 @@ class AttendanceService:
         except ValueError:
             return None, "Invalid date format. Expected YYYY-MM-DD", 400
 
+        # Resolve accepted swap if present for this lecture and date
+        from app.models.timetable import LectureSwap
+        active_swap = LectureSwap.query.filter_by(
+            timetable_entry_id=entry.id,
+            target_date=target_date,
+            status="ACCEPTED",
+        ).order_by(LectureSwap.id.desc()).first()
+
         # Validate faculty authorization (assigned faculty OR accepted substitute/swap for this date)
         if not is_admin:
             is_assigned = (entry.faculty and entry.faculty.user_id == faculty_user_id)
             if not is_assigned:
-                from app.models.timetable import LectureSwap
                 from app.models.user import FacultyProfile
                 fac_profile = FacultyProfile.query.filter_by(user_id=faculty_user_id).first()
-                has_swap = False
-                if fac_profile:
-                    has_swap = LectureSwap.query.filter_by(
-                        timetable_entry_id=entry.id,
-                        substitute_faculty_id=fac_profile.id,
-                        target_date=target_date,
-                        status="ACCEPTED"
-                    ).first() is not None
+                has_swap = bool(active_swap and fac_profile and active_swap.substitute_faculty_id == fac_profile.id)
                 if not has_swap:
                     return None, "Unauthorized: You are not assigned or authorized to conduct this lecture.", 403
 
@@ -116,12 +116,22 @@ class AttendanceService:
             return None, f"Invalid student IDs submitted: {list(invalid_ids)}. They are not enrolled in this class.", 400
 
         # Begin transactional recording
+        actual_subject_id = (
+            (active_swap.substitute_subject_id or entry.subject_id)
+            if active_swap else entry.subject_id
+        )
+        actual_faculty_id = (
+            active_swap.substitute_faculty_id
+            if active_swap else entry.faculty_id
+        )
         try:
             session = AttendanceSession(
                 timetable_entry_id=timetable_entry_id,
                 lecture_date=target_date,
                 status="FINALIZED",
                 submitted_by_id=faculty_user_id,
+                actual_subject_id=actual_subject_id,
+                actual_faculty_id=actual_faculty_id,
                 submitted_at=datetime.utcnow(),
                 submission_notes=notes,
             )
@@ -250,17 +260,18 @@ class AttendanceService:
         for r in records:
             session = r.session
             entry = session.timetable_entry
-            if not entry or not entry.subject:
+            sub = session.effective_subject
+            if not entry or not sub:
                 continue
-            
-            sub = entry.subject
+
+            eff_fac = session.effective_faculty
             if sub.id not in subject_map:
                 subject_map[sub.id] = {
                     "subject_id": sub.id,
                     "subject_code": sub.code,
                     "subject_name": sub.name,
                     "credits": sub.credits,
-                    "faculty_name": entry.faculty.user.full_name if entry.faculty and entry.faculty.user else "Faculty",
+                    "faculty_name": eff_fac.user.full_name if eff_fac and eff_fac.user else "Faculty",
                     "conducted": 0,
                     "present": 0,
                     "absent": 0,

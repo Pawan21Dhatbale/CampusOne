@@ -15,6 +15,17 @@ import {
   Trash2
 } from 'lucide-react';
 
+const getNextDateForDay = (dayOfWeek) => {
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const targetIdx = days.indexOf(dayOfWeek);
+  const now = new Date();
+  if (targetIdx === -1) return now.toISOString().split('T')[0];
+  const diff = (targetIdx - now.getDay() + 7) % 7;
+  const d = new Date(now);
+  d.setDate(now.getDate() + diff);
+  return d.toISOString().split('T')[0];
+};
+
 export const FacultySwapModal = ({
   isOpen,
   onClose,
@@ -23,6 +34,7 @@ export const FacultySwapModal = ({
 }) => {
   const [activeTab, setActiveTab] = useState('REQUEST'); // 'REQUEST' | 'INCOMING' | 'OUTGOING'
   const [colleagues, setColleagues] = useState([]);
+  const [allSubjects, setAllSubjects] = useState([]);
   const [myTimetable, setMyTimetable] = useState([]);
   const [swaps, setSwaps] = useState({ incoming: [], outgoing: [] });
   const [loading, setLoading] = useState(false);
@@ -33,6 +45,7 @@ export const FacultySwapModal = ({
   // Form State
   const [selectedEntryId, setSelectedEntryId] = useState('');
   const [selectedColleagueId, setSelectedColleagueId] = useState('');
+  const [selectedSubjectId, setSelectedSubjectId] = useState('');
   const [targetDate, setTargetDate] = useState(new Date().toISOString().split('T')[0]);
   const [reason, setReason] = useState('Busy with official academic duties');
   const [notes, setNotes] = useState('');
@@ -42,9 +55,28 @@ export const FacultySwapModal = ({
       loadData();
       if (preselectedLecture) {
         setSelectedEntryId(preselectedLecture.id);
+        setTargetDate(getNextDateForDay(preselectedLecture.day_of_week));
       }
     }
   }, [isOpen, preselectedLecture]);
+
+  const handleEntryChange = (entryId) => {
+    setSelectedEntryId(entryId);
+    const matched = myTimetable.find((t) => String(t.id) === String(entryId));
+    if (matched?.day_of_week) {
+      setTargetDate(getNextDateForDay(matched.day_of_week));
+    }
+  };
+
+  const handleColleagueChange = (colleagueId) => {
+    setSelectedColleagueId(colleagueId);
+    const col = colleagues.find((c) => String(c.id) === String(colleagueId));
+    if (col?.subjects?.length > 0) {
+      setSelectedSubjectId(String(col.subjects[0].id));
+    } else {
+      setSelectedSubjectId('');
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -56,7 +88,10 @@ export const FacultySwapModal = ({
         facultyApi.getSwaps(),
       ]);
 
-      if (colRes.success) setColleagues(colRes.data.colleagues || []);
+      if (colRes.success) {
+        setColleagues(colRes.data.colleagues || []);
+        setAllSubjects(colRes.data.all_subjects || []);
+      }
       if (timeRes.success) setMyTimetable(timeRes.data.timetable || []);
       if (swapRes.success) {
         setSwaps({
@@ -83,13 +118,17 @@ export const FacultySwapModal = ({
     setSuccessMsg('');
 
     try {
-      const res = await facultyApi.requestSwap({
+      const payload = {
         timetable_entry_id: parseInt(selectedEntryId),
         substitute_faculty_id: parseInt(selectedColleagueId),
         target_date: targetDate,
         reason,
         notes,
-      });
+      };
+      if (selectedSubjectId) {
+        payload.substitute_subject_id = parseInt(selectedSubjectId);
+      }
+      const res = await facultyApi.requestSwap(payload);
 
       if (res.success) {
         setSuccessMsg('Lecture swap request sent to colleague successfully!');
@@ -214,7 +253,7 @@ export const FacultySwapModal = ({
               <select
                 required
                 value={selectedEntryId}
-                onChange={(e) => setSelectedEntryId(e.target.value)}
+                onChange={(e) => handleEntryChange(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               >
                 <option value="">-- Choose from your scheduled lectures --</option>
@@ -247,18 +286,48 @@ export const FacultySwapModal = ({
                 <select
                   required
                   value={selectedColleagueId}
-                  onChange={(e) => setSelectedColleagueId(e.target.value)}
+                  onChange={(e) => handleColleagueChange(e.target.value)}
                   className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 >
                   <option value="">-- Select Faculty Colleague --</option>
                   {colleagues.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.full_name} ({c.department})
+                      {c.full_name} {c.subjects?.length ? `— ${c.subjects.map((s) => s.name).join(', ')}` : `(${c.department})`}
                     </option>
                   ))}
                 </select>
               </div>
             </div>
+
+            {selectedColleagueId && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Subject to be Conducted Instead (Colleague's Subject)
+                </label>
+                <select
+                  value={selectedSubjectId}
+                  onChange={(e) => setSelectedSubjectId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-indigo-200 bg-indigo-50/40 px-3 py-2 text-xs focus:border-indigo-600 focus:bg-white focus:outline-none dark:border-indigo-900 dark:bg-slate-800 dark:text-white"
+                >
+                  <option value="">-- Auto / Keep Original Lecture Subject --</option>
+                  {(colleagues.find((c) => String(c.id) === String(selectedColleagueId))?.subjects || []).map((s) => (
+                    <option key={`fac-${s.id}`} value={s.id}>
+                      {s.code} - {s.name} (Assigned to colleague)
+                    </option>
+                  ))}
+                  {allSubjects
+                    .filter((s) => !(colleagues.find((c) => String(c.id) === String(selectedColleagueId))?.subjects || []).some((cs) => cs.id === s.id))
+                    .map((s) => (
+                      <option key={`all-${s.id}`} value={s.id}>
+                        {s.code} - {s.name}
+                      </option>
+                    ))}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Once accepted, the timetable for that date will switch to this subject and instructor.
+                </p>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -329,6 +398,11 @@ export const FacultySwapModal = ({
                       <span className="font-bold text-indigo-600 dark:text-indigo-400">
                         {s.entry?.subject_name} ({s.entry?.subject_code})
                       </span>
+                      {s.substitute_subject_name && s.substitute_subject_name !== s.entry?.subject_name && (
+                        <p className="text-[11px] font-semibold text-purple-700 dark:text-purple-300 mt-0.5">
+                          Will switch to: {s.substitute_subject_name} ({s.substitute_subject_code})
+                        </p>
+                      )}
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
                         Requested by: <strong className="text-slate-900 dark:text-white">{s.requesting_faculty_name}</strong>
                       </p>
@@ -407,6 +481,11 @@ export const FacultySwapModal = ({
                       <span className="font-bold text-indigo-600 dark:text-indigo-400">
                         {s.entry?.subject_name} ({s.entry?.subject_code})
                       </span>
+                      {s.substitute_subject_name && s.substitute_subject_name !== s.entry?.subject_name && (
+                        <p className="text-[11px] font-semibold text-purple-700 dark:text-purple-300 mt-0.5">
+                          Swapped to: {s.substitute_subject_name} ({s.substitute_subject_code})
+                        </p>
+                      )}
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
                         Substitute: <strong className="text-slate-900 dark:text-white">{s.substitute_faculty_name}</strong>
                       </p>

@@ -6,5 +6,5 @@ export const parentApi = {
   getChildSummary: (childId) => axiosClient.get(`/parent/children/${childId}/attendance/summary`),
   getChildWeeklyReport: (childId, weeks = 4) => axiosClient.get(`/parent/children/${childId}/attendance/weekly`, { params: { weeks } }),
   getChildHistory: (childId) => axiosClient.get(`/parent/children/${childId}/attendance/history`),
-  getChildTimetable: (childId) => axiosClient.get(`/parent/children/${childId}/timetable`),
+  getChildTimetable: (childId, params) => axiosClient.get(`/parent/children/${childId}/timetable`, { params }),
 };

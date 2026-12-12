@@ -28,7 +28,10 @@ class NotificationService:
     @staticmethod
     def notify_absence(student, session):
         """Notifies a student and their linked parent(s) about a recorded absence."""
-        subject_name = session.timetable_entry.subject.name if session.timetable_entry and session.timetable_entry.subject else "Class"
+        eff_subject = session.effective_subject if hasattr(session, "effective_subject") else (
+            session.timetable_entry.subject if session.timetable_entry else None
+        )
+        subject_name = eff_subject.name if eff_subject else "Class"
         date_str = session.lecture_date.strftime("%Y-%m-%d")
         
         # 1. Notify Student

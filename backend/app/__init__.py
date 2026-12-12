@@ -1,6 +1,7 @@
 """SmartAttend Flask Application Factory."""
 import os
 from flask import Flask, jsonify
+from sqlalchemy import inspect, text
 from app.config import config_by_name
 from app.extensions import db, migrate, jwt, bcrypt, cors
 from app.models.user import User
@@ -21,6 +22,8 @@ def create_app(config_name=None):
     migrate.init_app(app, db)
     jwt.init_app(app)
     bcrypt.init_app(app)
+
+    _ensure_swap_schema_columns(app)
 
     # Configure CORS for configured origins
     cors.init_app(
@@ -130,3 +133,36 @@ def create_app(config_name=None):
         return error_response(message="An internal server error occurred.", error_code="SERVER_ERROR", status_code=500)
 
     return app
+
+
+def _ensure_swap_schema_columns(app):
+    """Idempotently adds swap subject/faculty columns to existing databases."""
+    if app.config.get("TESTING"):
+        return
+    try:
+        with app.app_context():
+            inspector = inspect(db.engine)
+            migrations = []
+            if inspector.has_table("lecture_swaps"):
+                cols = {c["name"] for c in inspector.get_columns("lecture_swaps")}
+                if "substitute_subject_id" not in cols:
+                    migrations.append(
+                        "ALTER TABLE lecture_swaps ADD COLUMN substitute_subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL"
+                    )
+            if inspector.has_table("attendance_sessions"):
+                cols = {c["name"] for c in inspector.get_columns("attendance_sessions")}
+                if "actual_subject_id" not in cols:
+                    migrations.append(
+                        "ALTER TABLE attendance_sessions ADD COLUMN actual_subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL"
+                    )
+                if "actual_faculty_id" not in cols:
+                    migrations.append(
+                        "ALTER TABLE attendance_sessions ADD COLUMN actual_faculty_id INTEGER REFERENCES faculty_profiles(id) ON DELETE SET NULL"
+                    )
+            for stmt in migrations:
+                db.session.execute(text(stmt))
+            if migrations:
+                db.session.commit()
+    except Exception as exc:
+        app.logger.warning("Schema column check skipped: %s", exc)
+        db.session.rollback()

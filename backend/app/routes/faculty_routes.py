@@ -2,10 +2,12 @@
 from datetime import datetime, date
 from flask import Blueprint, request
 from flask_jwt_extended import current_user
+from sqlalchemy import or_
 from app.extensions import db
 from app.models.timetable import TimetableEntry, LectureSwap
 from app.models.attendance import AttendanceSession, AttendanceRecord, AttendanceCorrectionRequest
-from app.models.user import User, FacultyProfile
+from app.models.system import Notification
+from app.models.user import User, FacultyProfile, StudentProfile
 from app.models.academic import Class, Subject, AcademicYear
 from app.services.attendance_service import AttendanceService
 from app.services.notification_service import NotificationService
@@ -62,7 +64,10 @@ def get_faculty_dashboard():
             lec_dict["is_swapped_away"] = True
             lec_dict["swap_id"] = swap_away.id
             sub_user = swap_away.substitute_faculty.user if swap_away.substitute_faculty else None
+            sub_subject = swap_away.substitute_subject or lec.subject
             lec_dict["substitute_faculty_name"] = sub_user.full_name if sub_user else "Colleague"
+            lec_dict["substitute_subject_name"] = sub_subject.name if sub_subject else None
+            lec_dict["substitute_subject_code"] = sub_subject.code if sub_subject else None
         else:
             lec_dict["is_swapped_away"] = False
 
@@ -84,6 +89,7 @@ def get_faculty_dashboard():
             ).first()
 
             lec_dict = lec.to_dict()
+            TimetableService.apply_swap_to_entry_dict(lec_dict, lec, sub)
             lec_dict["attendance_submitted"] = bool(existing_session)
             lec_dict["session_id"] = existing_session.id if existing_session else None
             lec_dict["session_status"] = existing_session.status if existing_session else "PENDING"
@@ -102,7 +108,13 @@ def get_faculty_dashboard():
     total_conducted = (
         AttendanceSession.query
         .join(AttendanceSession.timetable_entry)
-        .filter(TimetableEntry.faculty_id == faculty.id, AttendanceSession.status == "FINALIZED")
+        .filter(
+            AttendanceSession.status == "FINALIZED",
+            or_(
+                AttendanceSession.actual_faculty_id == faculty.id,
+                (AttendanceSession.actual_faculty_id.is_(None)) & (TimetableEntry.faculty_id == faculty.id),
+            ),
+        )
         .count()
     )
 
@@ -132,14 +144,17 @@ def get_faculty_dashboard():
 @role_required("faculty")
 def get_faculty_timetable():
     """
-    Returns the personal weekly timetable for the authenticated faculty member.
-    Faculty A cannot see Faculty B's timetable.
+    Returns the personal weekly timetable for the authenticated faculty member,
+    including accepted lecture swaps for the requested week.
     """
     faculty = current_user.faculty_profile
     if not faculty:
         return error_response(message="Faculty profile not found.", status_code=404)
 
     today = date.today()
+    week_offset = request.args.get("week_offset", default=0, type=int)
+    week_dates, monday, saturday = TimetableService.get_week_dates(week_offset=week_offset)
+
     entries = (
         TimetableEntry.query
         .filter_by(faculty_id=faculty.id, is_active=True)
@@ -147,11 +162,42 @@ def get_faculty_timetable():
         .all()
     )
 
+    entry_ids = [e.id for e in entries]
+    swaps_away_map = {}
+    if entry_ids:
+        away_swaps = (
+            LectureSwap.query
+            .filter(
+                LectureSwap.timetable_entry_id.in_(entry_ids),
+                LectureSwap.status == "ACCEPTED",
+                LectureSwap.target_date >= monday,
+                LectureSwap.target_date <= saturday,
+            )
+            .all()
+        )
+        for s in away_swaps:
+            swaps_away_map[(s.timetable_entry_id, s.target_date)] = s
+
     result = []
     for entry in entries:
         item = entry.to_dict()
-        # Check if today is the day and whether session was submitted
-        if entry.day_of_week == today.strftime("%A"):
+        slot_date = week_dates.get(entry.day_of_week)
+        item["date"] = slot_date.isoformat() if slot_date else None
+        item["is_substituted"] = False
+        item["is_swapped_away"] = False
+
+        swap_away = swaps_away_map.get((entry.id, slot_date)) if slot_date else None
+        if swap_away:
+            sub_user = swap_away.substitute_faculty.user if swap_away.substitute_faculty else None
+            sub_subject = swap_away.substitute_subject or entry.subject
+            item["is_swapped_away"] = True
+            item["swap_id"] = swap_away.id
+            item["swap_date"] = swap_away.target_date.isoformat()
+            item["substitute_faculty_name"] = sub_user.full_name if sub_user else "Colleague"
+            item["substitute_subject_name"] = sub_subject.name if sub_subject else None
+            item["substitute_subject_code"] = sub_subject.code if sub_subject else None
+
+        if slot_date and slot_date == today:
             session = AttendanceSession.query.filter_by(
                 timetable_entry_id=entry.id,
                 lecture_date=today
@@ -163,8 +209,46 @@ def get_faculty_timetable():
             item["session_id"] = None
         result.append(item)
 
+    # Include lectures accepted by this faculty as substitute in the selected week
+    substitutions = (
+        LectureSwap.query
+        .filter(
+            LectureSwap.substitute_faculty_id == faculty.id,
+            LectureSwap.status == "ACCEPTED",
+            LectureSwap.target_date >= monday,
+            LectureSwap.target_date <= saturday,
+        )
+        .order_by(LectureSwap.target_date.asc())
+        .all()
+    )
+    for sub in substitutions:
+        lec = sub.timetable_entry
+        if not lec or not lec.is_active:
+            continue
+        item = lec.to_dict()
+        TimetableService.apply_swap_to_entry_dict(item, lec, sub)
+        item["date"] = sub.target_date.isoformat()
+        item["is_substituted"] = True
+        item["is_swapped_away"] = False
+        req_user = sub.requesting_faculty.user if sub.requesting_faculty else None
+        item["substitute_for"] = req_user.full_name if req_user else "Colleague"
+        if sub.target_date == today:
+            session = AttendanceSession.query.filter_by(
+                timetable_entry_id=lec.id,
+                lecture_date=today
+            ).first()
+            item["attendance_taken_today"] = bool(session)
+            item["session_id"] = session.id if session else None
+        else:
+            item["attendance_taken_today"] = False
+            item["session_id"] = None
+        result.append(item)
+
+    result.sort(key=lambda x: (x.get("date") or "", x.get("start_time") or "00:00"))
+    week_dates_iso = {day: d.isoformat() for day, d in week_dates.items()}
+
     return success_response(
-        data={"timetable": result},
+        data={"timetable": result, "week_dates": week_dates_iso},
         message="Personal timetable retrieved successfully."
     )
 
@@ -192,15 +276,9 @@ def get_lecture_students(id):
         target_date = date.today()
 
     # Permission check: verify this lecture is assigned to this faculty OR has an accepted swap for this date
+    active_swap = TimetableService.get_accepted_swap_for_entry_date(entry.id, target_date)
     is_assigned = (entry.faculty_id == faculty.id)
-    has_swap = False
-    if not is_assigned:
-        has_swap = LectureSwap.query.filter_by(
-            timetable_entry_id=entry.id,
-            substitute_faculty_id=faculty.id,
-            target_date=target_date,
-            status="ACCEPTED"
-        ).first() is not None
+    has_swap = bool(active_swap and active_swap.substitute_faculty_id == faculty.id)
 
     if not is_assigned and not has_swap:
         return error_response(
@@ -208,6 +286,10 @@ def get_lecture_students(id):
             error_code="FORBIDDEN_LECTURE",
             status_code=403
         )
+
+    lecture_dict = entry.to_dict()
+    if active_swap:
+        TimetableService.apply_swap_to_entry_dict(lecture_dict, entry, active_swap)
 
     # Check if attendance is already finalized for this lecture and date
     existing_session = AttendanceSession.query.filter_by(
@@ -243,7 +325,7 @@ def get_lecture_students(id):
 
     return success_response(
         data={
-            "lecture": entry.to_dict(),
+            "lecture": lecture_dict,
             "date": target_date.isoformat(),
             "is_already_submitted": bool(existing_session),
             "session_id": existing_session.id if existing_session else None,
@@ -353,10 +435,16 @@ def request_attendance_correction():
 @role_required("faculty")
 def get_faculty_history():
     """Returns list of past attendance sessions finalized by this faculty member."""
+    fac_id = current_user.faculty_profile.id
     sessions = (
         AttendanceSession.query
         .join(AttendanceSession.timetable_entry)
-        .filter(TimetableEntry.faculty_id == current_user.faculty_profile.id)
+        .filter(
+            or_(
+                AttendanceSession.actual_faculty_id == fac_id,
+                (AttendanceSession.actual_faculty_id.is_(None)) & (TimetableEntry.faculty_id == fac_id),
+            )
+        )
         .order_by(AttendanceSession.lecture_date.desc(), AttendanceSession.id.desc())
         .limit(100)
         .all()
@@ -374,7 +462,7 @@ def get_faculty_history():
 @faculty_bp.route("/colleagues", methods=["GET"])
 @role_required("faculty")
 def get_colleagues():
-    """Returns list of other active faculty members for swap / substitution assignment."""
+    """Returns list of other active faculty members and their assigned subjects for swap assignment."""
     current_fac = current_user.faculty_profile
     if not current_fac:
         return error_response(message="Faculty profile not found.", status_code=404)
@@ -387,6 +475,11 @@ def get_colleagues():
         .all()
     )
 
+    all_subjects = [
+        {"id": s.id, "code": s.code, "name": s.name}
+        for s in Subject.query.filter_by(is_active=True).order_by(Subject.code.asc()).all()
+    ]
+
     result = [
         {
             "id": f.id,
@@ -395,10 +488,11 @@ def get_colleagues():
             "email": f.user.email,
             "department": f.department,
             "designation": f.designation,
+            "subjects": TimetableService.get_faculty_subjects(f.id),
         }
         for f in colleagues
     ]
-    return success_response(data={"colleagues": result})
+    return success_response(data={"colleagues": result, "all_subjects": all_subjects})
 
 
 @faculty_bp.route("/swaps", methods=["GET"])
@@ -463,6 +557,7 @@ def request_lecture_swap():
     notes = data.get("notes")
     target_timetable_entry_id = data.get("target_timetable_entry_id")
     target_swap_date_str = data.get("target_swap_date")
+    explicit_sub_subject_id = data.get("substitute_subject_id")
 
     if not timetable_entry_id or not substitute_faculty_id or not target_date_str:
         return error_response(
@@ -519,10 +614,17 @@ def request_lecture_swap():
             status_code=409
         )
 
+    resolved_sub_subject_id = TimetableService.resolve_substitute_subject_id(
+        substitute_faculty_id=substitute.id,
+        class_id=entry.class_id,
+        explicit_subject_id=explicit_sub_subject_id,
+    )
+
     swap = LectureSwap(
         timetable_entry_id=entry.id,
         requesting_faculty_id=faculty.id,
         substitute_faculty_id=substitute.id,
+        substitute_subject_id=resolved_sub_subject_id,
         target_date=target_date,
         target_timetable_entry_id=target_timetable_entry_id,
         target_swap_date=target_swap_date,
@@ -535,11 +637,14 @@ def request_lecture_swap():
 
     # Notify substitute faculty
     subject_title = entry.subject.name if entry.subject else "Class"
+    sub_subj_title = swap.substitute_subject.name if swap.substitute_subject else subject_title
     NotificationService.notify(
         user_id=substitute.user_id,
         title="Lecture Swap Request Received",
-        message=f"Prof. {current_user.full_name} is busy and requested you to cover their lecture for "
-                f"{subject_title} ({entry.class_ref.code if entry.class_ref else ''}) on {target_date_str}.",
+        message=(
+            f"Prof. {current_user.full_name} requested to swap their {subject_title} lecture "
+            f"({entry.class_ref.code if entry.class_ref else ''}) on {target_date_str} with your {sub_subj_title} lecture."
+        ),
         notification_type="LECTURE_SWAP_REQUEST",
         data={"swap_id": swap.id, "target_date": target_date_str}
     )
@@ -594,15 +699,26 @@ def respond_to_lecture_swap(id):
     data = request.get_json() or {}
     action = (data.get("action") or "").upper().strip()
     resp_notes = data.get("notes")
+    explicit_sub_subject_id = data.get("substitute_subject_id")
 
     if action not in ["ACCEPT", "REJECT"]:
         return error_response(message="Action must be either 'ACCEPT' or 'REJECT'.", status_code=400)
 
     if action == "ACCEPT":
         swap.status = "ACCEPTED"
-        msg = f"Prof. {current_user.full_name} accepted your lecture swap request for " \
-              f"{swap.timetable_entry.subject.name if swap.timetable_entry and swap.timetable_entry.subject else 'your class'} " \
-              f"on {swap.target_date.isoformat()}."
+        if explicit_sub_subject_id or not swap.substitute_subject_id:
+            entry_cls_id = swap.timetable_entry.class_id if swap.timetable_entry else None
+            swap.substitute_subject_id = TimetableService.resolve_substitute_subject_id(
+                substitute_faculty_id=faculty.id,
+                class_id=entry_cls_id,
+                explicit_subject_id=explicit_sub_subject_id,
+            )
+        orig_subj = swap.timetable_entry.subject.name if swap.timetable_entry and swap.timetable_entry.subject else "your class"
+        new_subj = swap.substitute_subject.name if swap.substitute_subject else orig_subj
+        msg = (
+            f"Prof. {current_user.full_name} accepted your lecture swap on {swap.target_date.isoformat()}. "
+            f"{new_subj} will be conducted in place of {orig_subj}."
+        )
         notif_type = "LECTURE_SWAP_ACCEPTED"
     else:
         swap.status = "REJECTED"
@@ -612,6 +728,37 @@ def respond_to_lecture_swap(id):
 
     if resp_notes:
         swap.notes = (swap.notes or "") + f" [Response: {resp_notes}]"
+
+    # Batch-notify active students in the affected class when a swap is accepted
+    if action == "ACCEPT" and swap.timetable_entry and swap.timetable_entry.class_id:
+        entry = swap.timetable_entry
+        orig_subj = entry.subject.name if entry.subject else "Scheduled Subject"
+        new_subj = swap.substitute_subject.name if swap.substitute_subject else orig_subj
+        req_name = swap.requesting_faculty.user.full_name if swap.requesting_faculty and swap.requesting_faculty.user else "Regular Faculty"
+        time_range = (
+            f"{entry.start_time.strftime('%H:%M')} - {entry.end_time.strftime('%H:%M')}"
+            if entry.start_time and entry.end_time else ""
+        )
+        stu_msg = (
+            f"Timetable Update ({swap.target_date.isoformat()} {time_range}): "
+            f"{current_user.full_name} ({new_subj}) will conduct the lecture in place of "
+            f"{req_name} ({orig_subj})."
+        )
+        active_students = (
+            StudentProfile.query
+            .join(StudentProfile.user)
+            .filter(StudentProfile.class_id == entry.class_id, User.is_active == True)
+            .all()
+        )
+        db.session.add_all([
+            Notification(
+                user_id=stu.user_id,
+                title="Timetable Lecture Swapped",
+                message=stu_msg,
+                notification_type="TIMETABLE_SWAP",
+            )
+            for stu in active_students if stu.user_id
+        ])
 
     db.session.commit()
 

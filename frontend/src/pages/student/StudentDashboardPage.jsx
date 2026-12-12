@@ -13,7 +13,8 @@ import {
   Clock,
   ArrowRight,
   BookOpen,
-  Calculator
+  Calculator,
+  ArrowLeftRight
 } from 'lucide-react';
 
 export const StudentDashboardPage = () => {
@@ -43,6 +44,7 @@ export const StudentDashboardPage = () => {
   const student = data?.student || {};
   const summary = data?.summary || {};
   const todayLectures = data?.today_lectures || [];
+  const upcomingSwaps = data?.upcoming_swaps || [];
   const recentRecords = data?.recent_records || [];
   const subjects = summary.subjects || [];
 
@@ -94,6 +96,35 @@ export const StudentDashboardPage = () => {
             <Calculator className="h-3.5 w-3.5" />
             <span>Shortage Calculator</span>
           </Link>
+        </div>
+      )}
+
+      {/* Active Lecture Swap Notice Banner */}
+      {upcomingSwaps.length > 0 && (
+        <div className="rounded-2xl border border-purple-200 bg-purple-50/80 p-4 text-xs dark:border-purple-900/60 dark:bg-purple-950/30">
+          <div className="flex items-start gap-3">
+            <ArrowLeftRight className="h-5 w-5 text-purple-600 dark:text-purple-400 shrink-0 mt-0.5" />
+            <div className="space-y-1 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-purple-900 dark:text-purple-200">
+                  Timetable Swap Update ({upcomingSwaps.length} active)
+                </p>
+                <Link
+                  to="/student/timetable"
+                  className="font-bold text-purple-700 hover:underline dark:text-purple-300"
+                >
+                  View Timetable
+                </Link>
+              </div>
+              {upcomingSwaps.slice(0, 3).map((sw) => (
+                <p key={sw.id} className="text-purple-800 dark:text-purple-300">
+                  &bull; <strong>{sw.target_date} ({sw.day_of_week}, {sw.start_time}-{sw.end_time}):</strong>{' '}
+                  <strong>{sw.new_subject_name}</strong> by <strong>{sw.new_faculty_name}</strong> in place of{' '}
+                  {sw.original_faculty_name} ({sw.original_subject_name})
+                </p>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -210,16 +241,32 @@ export const StudentDashboardPage = () => {
               {todayLectures.map((lec) => (
                 <div
                   key={lec.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/40"
+                  className={`flex items-center justify-between rounded-xl border p-3 text-xs ${
+                    lec.is_swapped
+                      ? 'border-purple-300 bg-purple-50/60 dark:border-purple-800 dark:bg-purple-950/25'
+                      : 'border-slate-100 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40'
+                  }`}
                 >
                   <div>
-                    <span className="font-mono text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
-                      {lec.subject_code}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                        {lec.subject_code}
+                      </span>
+                      {lec.is_swapped && (
+                        <span className="rounded-full bg-purple-600 px-1.5 py-0.5 text-[9px] font-bold text-white uppercase">
+                          Swapped
+                        </span>
+                      )}
+                    </div>
                     <p className="font-bold text-slate-900 dark:text-white">{lec.subject_name}</p>
                     <p className="text-[11px] text-slate-400 mt-0.5">{lec.faculty_name} &bull; {lec.room_number || 'Room TBD'}</p>
+                    {lec.is_swapped && (
+                      <p className="text-[10px] font-semibold text-purple-700 dark:text-purple-300 mt-0.5">
+                        In place of {lec.original_faculty_name} ({lec.original_subject_name})
+                      </p>
+                    )}
                   </div>
-                  <span className="flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-300">
+                  <span className="flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-300 shrink-0">
                     <Clock className="h-3.5 w-3.5 text-indigo-500" />
                     {lec.start_time} - {lec.end_time}
                   </span>

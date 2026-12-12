@@ -6,6 +6,7 @@ from app.models.user import ParentProfile, ParentStudentRelationship, StudentPro
 from app.models.timetable import TimetableEntry
 from app.models.attendance import AttendanceSession, AttendanceRecord
 from app.services.attendance_service import AttendanceService
+from app.services.timetable_service import TimetableService
 from app.utils.decorators import role_required
 from app.utils.response import success_response, error_response
 
@@ -203,7 +204,7 @@ def get_child_weekly_report(id):
         # Subject breakdown for this week
         subject_breakdown = {}
         for r in records:
-            sub = r.session.timetable_entry.subject if r.session and r.session.timetable_entry else None
+            sub = r.session.effective_subject if r.session else None
             if not sub:
                 continue
             if sub.code not in subject_breakdown:
@@ -377,14 +378,17 @@ def get_child_attendance_history(id):
 
     result = []
     for r in records:
-        entry = r.session.timetable_entry
+        session = r.session
+        entry = session.timetable_entry if session else None
+        eff_sub = session.effective_subject if session else None
+        eff_fac = session.effective_faculty if session else None
         result.append({
             "id": r.id,
-            "date": r.session.lecture_date.isoformat(),
+            "date": session.lecture_date.isoformat(),
             "status": r.status,
-            "subject_code": entry.subject.code if entry and entry.subject else "N/A",
-            "subject_name": entry.subject.name if entry and entry.subject else "N/A",
-            "faculty_name": entry.faculty.user.full_name if entry and entry.faculty and entry.faculty.user else "Faculty",
+            "subject_code": eff_sub.code if eff_sub else "N/A",
+            "subject_name": eff_sub.name if eff_sub else "N/A",
+            "faculty_name": eff_fac.user.full_name if eff_fac and eff_fac.user else "Faculty",
             "start_time": entry.start_time.strftime("%H:%M") if entry and entry.start_time else "",
             "end_time": entry.end_time.strftime("%H:%M") if entry and entry.end_time else "",
         })
@@ -404,11 +408,15 @@ def get_child_timetable(id):
     if not student.class_id:
         return error_response(message="Child is not assigned to a class.", status_code=400)
 
-    entries = (
-        TimetableEntry.query
-        .filter_by(class_id=student.class_id, is_active=True)
-        .order_by(TimetableEntry.day_of_week, TimetableEntry.start_time)
-        .all()
+    week_offset = request.args.get("week_offset", default=0, type=int)
+    timetable, week_dates, upcoming_swaps = TimetableService.get_effective_class_timetable(
+        student.class_id, week_offset=week_offset
     )
 
-    return success_response(data={"timetable": [e.to_dict() for e in entries]})
+    return success_response(
+        data={
+            "timetable": timetable,
+            "week_dates": week_dates,
+            "upcoming_swaps": upcoming_swaps,
+        }
+    )

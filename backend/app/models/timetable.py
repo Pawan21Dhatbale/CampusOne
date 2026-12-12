@@ -60,6 +60,7 @@ class LectureSwap(db.Model):
     target_date = db.Column(db.Date, nullable=False, index=True)  # Date of the lecture to be swapped/substituted
     target_timetable_entry_id = db.Column(db.Integer, db.ForeignKey("timetable_entries.id", ondelete="SET NULL"), nullable=True)  # Optional reciprocal slot
     target_swap_date = db.Column(db.Date, nullable=True)  # Optional reciprocal date
+    substitute_subject_id = db.Column(db.Integer, db.ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True)  # Replacement subject taught by substitute faculty
     reason = db.Column(db.String(255), nullable=True)
     status = db.Column(db.String(20), default="PENDING", nullable=False)  # 'PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED'
     notes = db.Column(db.Text, nullable=True)
@@ -71,6 +72,7 @@ class LectureSwap(db.Model):
     target_timetable_entry = db.relationship("TimetableEntry", foreign_keys=[target_timetable_entry_id])
     requesting_faculty = db.relationship("FacultyProfile", foreign_keys=[requesting_faculty_id])
     substitute_faculty = db.relationship("FacultyProfile", foreign_keys=[substitute_faculty_id])
+    substitute_subject = db.relationship("Subject", foreign_keys=[substitute_subject_id])
 
     def to_dict(self):
         req_user = self.requesting_faculty.user if self.requesting_faculty else None
@@ -90,6 +92,9 @@ class LectureSwap(db.Model):
             "target_date": self.target_date.isoformat() if self.target_date else None,
             "target_timetable_entry_id": self.target_timetable_entry_id,
             "target_swap_date": self.target_swap_date.isoformat() if self.target_swap_date else None,
+            "substitute_subject_id": self.substitute_subject_id,
+            "substitute_subject_code": self.substitute_subject.code if self.substitute_subject else None,
+            "substitute_subject_name": self.substitute_subject.name if self.substitute_subject else None,
             "reason": self.reason,
             "status": self.status,
             "notes": self.notes,
