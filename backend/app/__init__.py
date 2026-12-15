@@ -159,10 +159,34 @@ def _ensure_swap_schema_columns(app):
                     migrations.append(
                         "ALTER TABLE attendance_sessions ADD COLUMN actual_faculty_id INTEGER REFERENCES faculty_profiles(id) ON DELETE SET NULL"
                     )
+            if inspector.has_table("student_profiles"):
+                cols = {c["name"] for c in inspector.get_columns("student_profiles")}
+                if "roll_number_int" not in cols:
+                    migrations.append(
+                        "ALTER TABLE student_profiles ADD COLUMN roll_number_int BIGINT"
+                    )
+                    migrations.append(
+                        "CREATE INDEX IF NOT EXISTS idx_student_profiles_roll_int ON student_profiles(roll_number_int)"
+                    )
             for stmt in migrations:
                 db.session.execute(text(stmt))
             if migrations:
                 db.session.commit()
+
+            # Backfill roll_number_int for any existing student rows
+            if inspector.has_table("student_profiles"):
+                from app.models.user import StudentProfile
+                missing_students = StudentProfile.query.filter(
+                    StudentProfile.roll_number_int.is_(None)
+                ).all()
+                updated = False
+                for stu in missing_students:
+                    parsed = StudentProfile.parse_roll_number_int(stu.roll_number)
+                    if parsed is not None:
+                        stu.roll_number_int = parsed
+                        updated = True
+                if updated:
+                    db.session.commit()
     except Exception as exc:
         app.logger.warning("Schema column check skipped: %s", exc)
         db.session.rollback()

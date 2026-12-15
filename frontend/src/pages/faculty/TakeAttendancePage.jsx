@@ -61,13 +61,19 @@ export const TakeAttendancePage = () => {
         setLectureInfo(data.lecture);
         setIsAlreadySubmitted(data.is_already_submitted);
 
+        const sortedStudents = [...(data.students || [])].sort((a, b) => {
+          const na = /^\d+$/.test(String(a.roll_number || '').trim()) ? Number(a.roll_number) : Number.MAX_SAFE_INTEGER;
+          const nb = /^\d+$/.test(String(b.roll_number || '').trim()) ? Number(b.roll_number) : Number.MAX_SAFE_INTEGER;
+          if (na !== nb) return na - nb;
+          return String(a.roll_number || '').localeCompare(String(b.roll_number || ''), undefined, { numeric: true });
+        });
         const initialAbsent = new Set();
-        (data.students || []).forEach((s) => {
+        sortedStudents.forEach((s) => {
           if (s.is_absent) {
             initialAbsent.add(s.student_profile_id);
           }
         });
-        setStudents(data.students || []);
+        setStudents(sortedStudents);
         setAbsentIds(initialAbsent);
       }
     } catch (err) {
@@ -111,9 +117,9 @@ export const TakeAttendancePage = () => {
   // Filter students by search and filter mode
   const displayedStudents = students.filter((s) => {
     const matchesSearch =
-      s.full_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.roll_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.student_id.toLowerCase().includes(searchQuery.toLowerCase());
+      String(s.full_name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      String(s.roll_number || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      String(s.student_id || '').toLowerCase().includes(searchQuery.toLowerCase());
 
     if (!matchesSearch) return false;
     if (filterMode === 'ABSENT_ONLY') {

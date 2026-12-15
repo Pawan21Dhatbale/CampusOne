@@ -21,13 +21,13 @@ class AttendanceService:
         if not entry:
             return None, "Timetable entry not found"
 
-        # Fetch students who belong to the class
+        # Fetch students who belong to the class sorted serially by numeric roll number
         students = (
             StudentProfile.query
             .filter_by(class_id=entry.class_id)
             .join(StudentProfile.user)
             .filter_by(is_active=True)
-            .order_by(StudentProfile.roll_number.asc())
+            .order_by(*StudentProfile.roll_sort_clauses())
             .all()
         )
         return students, None

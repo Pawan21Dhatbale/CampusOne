@@ -139,3 +139,33 @@ def test_attendance_shortage_calculation_math():
     calc2 = AttendanceService.calculate_shortage(present=18, total=20, target_threshold=75.0)
     assert calc2["classes_needed"] == 0
     assert calc2["already_satisfied"] is True
+
+
+def test_students_sorted_serially_by_numeric_roll_number(client, init_database):
+    """Verifies students are sorted numerically (1, 2, ..., 10, 11, 12) instead of lexicographically."""
+    from app.extensions import db
+
+    students = StudentProfile.query.order_by(StudentProfile.id.asc()).all()
+    # Reassign first 12 students roll numbers "12" down to "1" in reverse DB ID order
+    for idx, stu in enumerate(students[:12]):
+        stu.roll_number = str(12 - idx)
+    db.session.commit()
+
+    admin_token = get_token_for(client, "admin@test.edu", "Admin@123")
+    admin_res = client.get(
+        "/api/v1/admin/students",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert admin_res.status_code == 200
+    admin_rolls = [s["roll_number"] for s in admin_res.get_json()["data"]["students"][:12]]
+    assert admin_rolls == [str(i) for i in range(1, 13)]
+
+    fac_token = get_token_for(client, "faculty1@test.edu", "Faculty@123")
+    entry = TimetableEntry.query.filter_by(day_of_week="Monday").first()
+    roster_res = client.get(
+        f"/api/v1/faculty/lectures/{entry.id}/students?date=2026-10-26",
+        headers={"Authorization": f"Bearer {fac_token}"},
+    )
+    assert roster_res.status_code == 200
+    roster_rolls = [s["roll_number"] for s in roster_res.get_json()["data"]["students"][:12]]
+    assert roster_rolls == [str(i) for i in range(1, 13)]

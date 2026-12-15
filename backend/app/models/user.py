@@ -1,5 +1,7 @@
 """User, StudentProfile, FacultyProfile, ParentProfile, and ParentStudentRelationship models."""
+import re
 from datetime import datetime
+from sqlalchemy import event, func
 from app.extensions import db, bcrypt
 
 
@@ -64,7 +66,8 @@ class StudentProfile(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
     student_id = db.Column(db.String(50), unique=True, nullable=False, index=True)  # E.g. STU2025001
-    roll_number = db.Column(db.String(50), nullable=False, index=True)              # E.g. CS-101
+    roll_number = db.Column(db.String(50), nullable=False, index=True)              # E.g. 1, 2, ... or CS-101
+    roll_number_int = db.Column(db.BigInteger, nullable=True, index=True)           # Numeric sort value for serial ordering
     class_id = db.Column(db.Integer, db.ForeignKey("classes.id"), nullable=True)
     admission_date = db.Column(db.Date, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
@@ -77,12 +80,47 @@ class StudentProfile(db.Model):
     attendance_records = db.relationship("AttendanceRecord", back_populates="student", cascade="all, delete-orphan")
     parent_links = db.relationship("ParentStudentRelationship", back_populates="student", cascade="all, delete-orphan")
 
+    @staticmethod
+    def parse_roll_number_int(roll_number):
+        """Extracts integer value from roll number for serial numeric sorting."""
+        if roll_number is None:
+            return None
+        val = str(roll_number).strip()
+        if not val:
+            return None
+        if val.isdigit():
+            return int(val)
+        match = re.search(r"(\d+)$", val)
+        return int(match.group(1)) if match else None
+
+    @classmethod
+    def roll_sort_clauses(cls):
+        """SQLAlchemy ORDER BY clauses sorting students serially by numeric roll number."""
+        return [
+            func.coalesce(cls.roll_number_int, 9223372036854775807).asc(),
+            cls.roll_number.asc(),
+            cls.id.asc(),
+        ]
+
+    @classmethod
+    def roll_sort_key(cls, student):
+        """Python sort key matching serial roll-number order."""
+        if not student:
+            return (1, 9223372036854775807, "", 0)
+        num = student.roll_number_int
+        if num is None:
+            num = cls.parse_roll_number_int(student.roll_number)
+        val_str = str(student.roll_number or "")
+        is_pure = 0 if val_str.strip().isdigit() else 1
+        return (is_pure, num if num is not None else 9223372036854775807, val_str, student.id or 0)
+
     def to_dict(self):
         return {
             "id": self.id,
             "user_id": self.user_id,
             "student_id": self.student_id,
             "roll_number": self.roll_number,
+            "roll_number_int": self.roll_number_int,
             "class_id": self.class_id,
             "class_name": self.current_class.name if self.current_class else None,
             "class_code": self.current_class.code if self.current_class else None,
@@ -90,6 +128,13 @@ class StudentProfile(db.Model):
             "full_name": self.user.full_name if self.user else None,
             "email": self.user.email if self.user else None,
         }
+
+
+@event.listens_for(StudentProfile, "before_insert")
+@event.listens_for(StudentProfile, "before_update")
+def _sync_student_roll_number_int(_mapper, _connection, target):
+    """Keeps roll_number_int synchronized with roll_number on every insert/update."""
+    target.roll_number_int = StudentProfile.parse_roll_number_int(target.roll_number)
 
 
 class FacultyProfile(db.Model):

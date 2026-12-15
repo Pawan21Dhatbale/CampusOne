@@ -50,7 +50,13 @@ export const StudentsManagementPage = () => {
       if (search) params.search = search;
       const res = await adminApi.getStudents(params);
       if (res.success && res.data) {
-        setStudents(res.data.students || []);
+        const list = [...(res.data.students || [])].sort((a, b) => {
+          const na = a.roll_number_int ?? Number.MAX_SAFE_INTEGER;
+          const nb = b.roll_number_int ?? Number.MAX_SAFE_INTEGER;
+          if (na !== nb) return na - nb;
+          return String(a.roll_number || '').localeCompare(String(b.roll_number || ''), undefined, { numeric: true });
+        });
+        setStudents(list);
       }
     } catch (err) {
       console.error(err);

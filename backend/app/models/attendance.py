@@ -79,7 +79,9 @@ class AttendanceSession(db.Model):
             "attendance_percentage": percentage,
         }
         if include_records:
-            data["records"] = [r.to_dict() for r in self.records]
+            from app.models.user import StudentProfile
+            sorted_records = sorted(self.records, key=lambda r: StudentProfile.roll_sort_key(r.student))
+            data["records"] = [r.to_dict() for r in sorted_records]
         return data
 
 

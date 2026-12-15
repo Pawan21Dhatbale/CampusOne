@@ -191,8 +191,9 @@ def list_students():
         )
 
     total_count = query.count()
+    ordered_query = query.order_by(*StudentProfile.roll_sort_clauses())
     if page:
-        paginated = query.order_by(StudentProfile.roll_number.asc()).paginate(page=page, per_page=per_page, error_out=False)
+        paginated = ordered_query.paginate(page=page, per_page=per_page, error_out=False)
         return success_response(
             data={
                 "students": [s.to_dict() for s in paginated.items],
@@ -206,7 +207,7 @@ def list_students():
             message=f"Found {total_count} students.",
         )
 
-    students = query.order_by(StudentProfile.roll_number.asc()).all()
+    students = ordered_query.all()
     return success_response(
         data={"students": [s.to_dict() for s in students]},
         message=f"Found {len(students)} students.",
@@ -828,7 +829,8 @@ def export_attendance_csv():
         AttendanceRecord.query
         .join(AttendanceRecord.session)
         .join(AttendanceSession.timetable_entry)
-        .order_by(AttendanceSession.lecture_date.desc())
+        .join(AttendanceRecord.student)
+        .order_by(AttendanceSession.lecture_date.desc(), *StudentProfile.roll_sort_clauses())
         .limit(1000)
         .all()
     )
@@ -965,7 +967,13 @@ def get_low_attendance_students():
                     "parents": parent_info,
                 })
 
-    low_attendance_list.sort(key=lambda x: x["attendance_percentage"])
+    low_attendance_list.sort(
+        key=lambda x: (
+            x["attendance_percentage"],
+            StudentProfile.parse_roll_number_int(x["roll_number"]) or 9223372036854775807,
+            str(x["roll_number"] or ""),
+        )
+    )
     return success_response(
         data={"low_attendance_students": low_attendance_list, "threshold": threshold},
         message=f"Found {len(low_attendance_list)} students with attendance below {threshold}%.",
