@@ -1409,6 +1409,7 @@ def admin_create_swap():
         substitute_faculty_id=substitute.id,
         class_id=entry.class_id,
         explicit_subject_id=explicit_sub_subject_id,
+        original_subject=entry.subject,
     )
 
     swap = LectureSwap(
@@ -1468,9 +1469,11 @@ def admin_update_swap_status(id):
     swap.status = new_status
     if new_status == "ACCEPTED" and not swap.substitute_subject_id:
         entry_cls_id = swap.timetable_entry.class_id if swap.timetable_entry else None
+        orig_sub_obj = swap.timetable_entry.subject if swap.timetable_entry else None
         swap.substitute_subject_id = TimetableService.resolve_substitute_subject_id(
             substitute_faculty_id=swap.substitute_faculty_id,
             class_id=entry_cls_id,
+            original_subject=orig_sub_obj,
         )
     if notes:
         swap.notes = (swap.notes or "") + f" [Admin: {notes}]"

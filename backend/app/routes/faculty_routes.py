@@ -64,7 +64,7 @@ def get_faculty_dashboard():
             lec_dict["is_swapped_away"] = True
             lec_dict["swap_id"] = swap_away.id
             sub_user = swap_away.substitute_faculty.user if swap_away.substitute_faculty else None
-            sub_subject = swap_away.substitute_subject or lec.subject
+            sub_subject = TimetableService.resolve_effective_swap_subject(swap_away)
             lec_dict["substitute_faculty_name"] = sub_user.full_name if sub_user else "Colleague"
             lec_dict["substitute_subject_name"] = sub_subject.name if sub_subject else None
             lec_dict["substitute_subject_code"] = sub_subject.code if sub_subject else None
@@ -216,7 +216,7 @@ def get_faculty_timetable():
         swap_away = swaps_away_map.get((entry.id, slot_date)) if slot_date else None
         if swap_away:
             sub_user = swap_away.substitute_faculty.user if swap_away.substitute_faculty else None
-            sub_subject = swap_away.substitute_subject or entry.subject
+            sub_subject = TimetableService.resolve_effective_swap_subject(swap_away)
             item["is_swapped_away"] = True
             item["swap_id"] = swap_away.id
             item["swap_date"] = swap_away.target_date.isoformat()
@@ -596,7 +596,7 @@ def get_faculty_history():
                 continue
             seen_keys.add((entry.id, curr_date))
             sess = session_by_key.get((entry.id, curr_date))
-            eff_sub = sw.substitute_subject or entry.subject
+            eff_sub = TimetableService.resolve_effective_swap_subject(sw)
             if sess:
                 s_dict = sess.to_dict()
                 schedule_log.append({
@@ -826,6 +826,7 @@ def request_lecture_swap():
         substitute_faculty_id=substitute.id,
         class_id=entry.class_id,
         explicit_subject_id=explicit_sub_subject_id,
+        original_subject=entry.subject,
     )
 
     swap = LectureSwap(
@@ -916,10 +917,12 @@ def respond_to_lecture_swap(id):
         swap.status = "ACCEPTED"
         if explicit_sub_subject_id or not swap.substitute_subject_id:
             entry_cls_id = swap.timetable_entry.class_id if swap.timetable_entry else None
+            orig_sub_obj = swap.timetable_entry.subject if swap.timetable_entry else None
             swap.substitute_subject_id = TimetableService.resolve_substitute_subject_id(
                 substitute_faculty_id=faculty.id,
                 class_id=entry_cls_id,
                 explicit_subject_id=explicit_sub_subject_id,
+                original_subject=orig_sub_obj,
             )
         orig_subj = swap.timetable_entry.subject.name if swap.timetable_entry and swap.timetable_entry.subject else "your class"
         new_subj = swap.substitute_subject.name if swap.substitute_subject else orig_subj

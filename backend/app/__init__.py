@@ -187,6 +187,27 @@ def _ensure_swap_schema_columns(app):
                         updated = True
                 if updated:
                     db.session.commit()
+
+            # Backfill substitute_subject_id on any existing LectureSwap rows missing it
+            if inspector.has_table("lecture_swaps"):
+                from app.models.timetable import LectureSwap
+                from app.services.timetable_service import TimetableService
+                missing_swaps = LectureSwap.query.filter(
+                    LectureSwap.substitute_subject_id.is_(None)
+                ).all()
+                swaps_updated = False
+                for sw in missing_swaps:
+                    entry = sw.timetable_entry
+                    resolved_sub_id = TimetableService.resolve_substitute_subject_id(
+                        substitute_faculty_id=sw.substitute_faculty_id,
+                        class_id=entry.class_id if entry else None,
+                        original_subject=entry.subject if entry else None,
+                    )
+                    if resolved_sub_id:
+                        sw.substitute_subject_id = resolved_sub_id
+                        swaps_updated = True
+                if swaps_updated:
+                    db.session.commit()
     except Exception as exc:
         app.logger.warning("Schema column check skipped: %s", exc)
         db.session.rollback()

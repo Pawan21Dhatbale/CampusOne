@@ -158,7 +158,13 @@ export const AdminSwapModal = ({
               value={formData.substitute_faculty_id}
               onChange={(e) => {
                 const facId = e.target.value;
-                const matchedSlot = timetable.find((t) => String(t.faculty_id) === String(facId));
+                const origEntry = timetable.find((t) => String(t.id) === String(formData.timetable_entry_id));
+                const origIsLab = Boolean(origEntry && (String(origEntry.subject_code || '').toUpperCase().endsWith('L') || String(origEntry.subject_name || '').toLowerCase().includes('lab')));
+                const facSlots = timetable.filter((t) => String(t.faculty_id) === String(facId));
+                const matchedSlot = facSlots.find((t) => {
+                  const slotIsLab = String(t.subject_code || '').toUpperCase().endsWith('L') || String(t.subject_name || '').toLowerCase().includes('lab');
+                  return slotIsLab === origIsLab;
+                }) || facSlots[0];
                 setFormData({
                   ...formData,
                   substitute_faculty_id: facId,

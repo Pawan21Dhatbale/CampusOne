@@ -180,8 +180,16 @@ class TimetableService:
         return generated_entries, None
 
     @staticmethod
+    def _is_lab_subject(subject) -> bool:
+        if not subject:
+            return False
+        code = (subject.code or "").strip().upper()
+        name = (subject.name or "").strip().lower()
+        return code.endswith("L") or code.endswith("-L") or "lab" in name
+
+    @staticmethod
     def get_faculty_subjects(faculty_id: int) -> list:
-        """Returns unique active subjects taught by a faculty member across assignments and timetable."""
+        """Returns unique active subjects taught by a faculty member (theory first, then lab)."""
         from app.models.academic import FacultySubjectAssignment, Subject
 
         subjects_by_id = {}
@@ -201,10 +209,15 @@ class TimetableService:
 
         return sorted(
             [
-                {"id": s.id, "code": s.code, "name": s.name}
+                {
+                    "id": s.id,
+                    "code": s.code,
+                    "name": s.name,
+                    "is_lab": TimetableService._is_lab_subject(s),
+                }
                 for s in subjects_by_id.values()
             ],
-            key=lambda item: item["code"] or "",
+            key=lambda item: (1 if item["is_lab"] else 0, item["code"] or ""),
         )
 
     @staticmethod
@@ -212,8 +225,12 @@ class TimetableService:
         substitute_faculty_id: int,
         class_id: int = None,
         explicit_subject_id: int = None,
+        original_subject=None,
     ):
-        """Resolves the subject taught by the substitute faculty, preferring explicit choice or class assignment."""
+        """
+        Resolves the subject taught by the substitute faculty, preferring explicit choice,
+        then matching theory/lab type in the same class, then any assigned subject.
+        """
         from app.models.academic import FacultySubjectAssignment, Subject
 
         if explicit_subject_id:
@@ -221,29 +238,42 @@ class TimetableService:
             if sub:
                 return sub.id
 
+        want_lab = TimetableService._is_lab_subject(original_subject) if original_subject else None
+
+        candidates = []
         if class_id:
-            assignment = FacultySubjectAssignment.query.filter_by(
+            for a in FacultySubjectAssignment.query.filter_by(
                 faculty_id=substitute_faculty_id, class_id=class_id, is_active=True
-            ).first()
-            if assignment:
-                return assignment.subject_id
-
-            entry = TimetableEntry.query.filter_by(
+            ).all():
+                if a.subject and a.subject.is_active:
+                    candidates.append(a.subject)
+            for e in TimetableEntry.query.filter_by(
                 faculty_id=substitute_faculty_id, class_id=class_id, is_active=True
-            ).first()
-            if entry:
-                return entry.subject_id
+            ).all():
+                if e.subject and e.subject.is_active:
+                    candidates.append(e.subject)
 
-        assignment = FacultySubjectAssignment.query.filter_by(
+        for a in FacultySubjectAssignment.query.filter_by(
             faculty_id=substitute_faculty_id, is_active=True
-        ).first()
-        if assignment:
-            return assignment.subject_id
+        ).all():
+            if a.subject and a.subject.is_active:
+                candidates.append(a.subject)
 
-        entry = TimetableEntry.query.filter_by(
+        for e in TimetableEntry.query.filter_by(
             faculty_id=substitute_faculty_id, is_active=True
-        ).first()
-        return entry.subject_id if entry else None
+        ).all():
+            if e.subject and e.subject.is_active:
+                candidates.append(e.subject)
+
+        if not candidates:
+            return None
+
+        if want_lab is not None:
+            for subj in candidates:
+                if TimetableService._is_lab_subject(subj) == want_lab:
+                    return subj.id
+
+        return candidates[0].id
 
     @staticmethod
     def get_week_dates(week_offset: int = 0, ref_date: date = None):
@@ -276,13 +306,30 @@ class TimetableService:
         )
 
     @staticmethod
+    def resolve_effective_swap_subject(swap: LectureSwap):
+        """Returns the replacement Subject for a swap, resolving dynamically if substitute_subject_id is None."""
+        from app.models.academic import Subject
+
+        if swap.substitute_subject:
+            return swap.substitute_subject
+        entry = swap.timetable_entry
+        resolved_id = TimetableService.resolve_substitute_subject_id(
+            substitute_faculty_id=swap.substitute_faculty_id,
+            class_id=entry.class_id if entry else None,
+            original_subject=entry.subject if entry else None,
+        )
+        if resolved_id:
+            return Subject.query.get(resolved_id)
+        return entry.subject if entry else None
+
+    @staticmethod
     def apply_swap_to_entry_dict(entry_dict: dict, entry: TimetableEntry, swap: LectureSwap) -> dict:
         """Applies an accepted LectureSwap's faculty and subject onto a serialized TimetableEntry dict."""
         orig_sub_name = entry.subject.name if entry.subject else None
         orig_sub_code = entry.subject.code if entry.subject else None
         orig_fac_name = entry.faculty.user.full_name if entry.faculty and entry.faculty.user else None
 
-        eff_subject = swap.substitute_subject or entry.subject
+        eff_subject = TimetableService.resolve_effective_swap_subject(swap) or entry.subject
         eff_faculty = swap.substitute_faculty or entry.faculty
         eff_sub_name = eff_subject.name if eff_subject else entry_dict.get("subject_name")
         eff_sub_code = eff_subject.code if eff_subject else entry_dict.get("subject_code")
@@ -354,7 +401,7 @@ class TimetableService:
             )
             for s in upcoming_rows:
                 e = s.timetable_entry
-                eff_sub = s.substitute_subject or (e.subject if e else None)
+                eff_sub = TimetableService.resolve_effective_swap_subject(s)
                 sub_fac_name = s.substitute_faculty.user.full_name if s.substitute_faculty and s.substitute_faculty.user else None
                 req_fac_name = s.requesting_faculty.user.full_name if s.requesting_faculty and s.requesting_faculty.user else None
                 upcoming_swaps.append({

@@ -26,6 +26,20 @@ const getNextDateForDay = (dayOfWeek) => {
   return d.toISOString().split('T')[0];
 };
 
+const isLabLecture = (code, name) => {
+  const c = String(code || '').trim().toUpperCase();
+  const n = String(name || '').trim().toLowerCase();
+  return c.endsWith('L') || c.endsWith('-L') || n.includes('lab');
+};
+
+const pickMatchingSubjectId = (colleague, lecture) => {
+  if (!colleague?.subjects?.length) return '';
+  if (!lecture) return String(colleague.subjects[0].id);
+  const wantLab = isLabLecture(lecture.subject_code, lecture.subject_name);
+  const matched = colleague.subjects.find((s) => Boolean(s.is_lab) === wantLab);
+  return String((matched || colleague.subjects[0]).id);
+};
+
 export const FacultySwapModal = ({
   isOpen,
   onClose,
@@ -46,6 +60,7 @@ export const FacultySwapModal = ({
   const [selectedEntryId, setSelectedEntryId] = useState('');
   const [selectedColleagueId, setSelectedColleagueId] = useState('');
   const [selectedSubjectId, setSelectedSubjectId] = useState('');
+  const [incomingSubjectOverrides, setIncomingSubjectOverrides] = useState({});
   const [targetDate, setTargetDate] = useState(new Date().toISOString().split('T')[0]);
   const [reason, setReason] = useState('Busy with official academic duties');
   const [notes, setNotes] = useState('');
@@ -66,16 +81,17 @@ export const FacultySwapModal = ({
     if (matched?.day_of_week) {
       setTargetDate(getNextDateForDay(matched.day_of_week));
     }
+    if (selectedColleagueId) {
+      const col = colleagues.find((c) => String(c.id) === String(selectedColleagueId));
+      setSelectedSubjectId(pickMatchingSubjectId(col, matched));
+    }
   };
 
   const handleColleagueChange = (colleagueId) => {
     setSelectedColleagueId(colleagueId);
     const col = colleagues.find((c) => String(c.id) === String(colleagueId));
-    if (col?.subjects?.length > 0) {
-      setSelectedSubjectId(String(col.subjects[0].id));
-    } else {
-      setSelectedSubjectId('');
-    }
+    const lec = myTimetable.find((t) => String(t.id) === String(selectedEntryId)) || preselectedLecture;
+    setSelectedSubjectId(pickMatchingSubjectId(col, lec));
   };
 
   const loadData = async () => {
@@ -145,7 +161,12 @@ export const FacultySwapModal = ({
 
   const handleRespond = async (swapId, action) => {
     try {
-      const res = await facultyApi.respondToSwap(swapId, { action });
+      const payload = { action };
+      const overrideSubId = incomingSubjectOverrides[swapId];
+      if (action === 'ACCEPT' && overrideSubId) {
+        payload.substitute_subject_id = parseInt(overrideSubId);
+      }
+      const res = await facultyApi.respondToSwap(swapId, payload);
       if (res.success) {
         loadData();
         if (onSwapUpdated) onSwapUpdated();
@@ -440,21 +461,44 @@ export const FacultySwapModal = ({
                   )}
 
                   {s.status === 'PENDING' && (
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
-                      <button
-                        type="button"
-                        onClick={() => handleRespond(s.id, 'REJECT')}
-                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 transition"
-                      >
-                        <XCircle className="h-3.5 w-3.5" /> Decline
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRespond(s.id, 'ACCEPT')}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-bold text-white hover:bg-emerald-700 shadow-sm transition"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Accept & Cover Lecture
-                      </button>
+                    <div className="space-y-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Lecture Subject You Will Conduct:
+                        </label>
+                        <select
+                          value={incomingSubjectOverrides[s.id] ?? (s.substitute_subject_id ? String(s.substitute_subject_id) : '')}
+                          onChange={(e) =>
+                            setIncomingSubjectOverrides((prev) => ({
+                              ...prev,
+                              [s.id]: e.target.value,
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] focus:border-indigo-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        >
+                          {allSubjects.map((sub) => (
+                            <option key={sub.id} value={sub.id}>
+                              {sub.code} - {sub.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleRespond(s.id, 'REJECT')}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 transition"
+                        >
+                          <XCircle className="h-3.5 w-3.5" /> Decline
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRespond(s.id, 'ACCEPT')}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-bold text-white hover:bg-emerald-700 shadow-sm transition"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Accept & Cover Lecture
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
