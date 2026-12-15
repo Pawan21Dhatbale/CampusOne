@@ -250,7 +250,7 @@ export const FacultyDashboardPage = () => {
                         onClick={() => navigate(`/faculty/attendance/${lec.id}?date=${data?.today_date}`)}
                         className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 transition"
                       >
-                        Inspect
+                        Inspect / Edit
                       </button>
                     </div>
                   ) : (

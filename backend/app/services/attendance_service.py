@@ -2,9 +2,9 @@
 import math
 from datetime import datetime, date
 from app.extensions import db
-from app.models.timetable import TimetableEntry
+from app.models.timetable import TimetableEntry, LectureSwap
 from app.models.academic import Class, StudentEnrollment
-from app.models.user import StudentProfile
+from app.models.user import StudentProfile, FacultyProfile
 from app.models.attendance import AttendanceSession, AttendanceRecord, AttendanceCorrectionRequest
 from app.services.audit_service import AuditService
 from app.services.notification_service import NotificationService
@@ -33,31 +33,18 @@ class AttendanceService:
         return students, None
 
     @staticmethod
-    def submit_absent_first_attendance(
+    def _validate_and_prepare_attendance(
         faculty_user_id: int,
         timetable_entry_id: int,
         lecture_date_str: str,
         absent_student_ids: list,
-        notes: str = None,
-        is_admin: bool = False
+        is_admin: bool = False,
     ):
-        """
-        Executes absent-first attendance submission:
-        - Validates faculty authorization to mark this class
-        - Validates date
-        - Fetches authoritative student roster from database
-        - Validates absent_student_ids
-        - Marks absent students as ABSENT, all other eligible as PRESENT
-        - Uses transactional commit/rollback to guarantee atomicity
-        - Prevents duplicate attendance sessions
-        - Dispatches notifications for newly recorded absences
-        - Creates audit log
-        """
+        """Validates lecture, date, faculty/swap authorization, and student roster."""
         entry = TimetableEntry.query.get(timetable_entry_id)
         if not entry:
             return None, "Timetable entry not found", 404
 
-        # Parse lecture date
         try:
             if isinstance(lecture_date_str, str):
                 target_date = datetime.strptime(lecture_date_str, "%Y-%m-%d").date()
@@ -68,23 +55,68 @@ class AttendanceService:
         except ValueError:
             return None, "Invalid date format. Expected YYYY-MM-DD", 400
 
-        # Resolve accepted swap if present for this lecture and date
-        from app.models.timetable import LectureSwap
         active_swap = LectureSwap.query.filter_by(
             timetable_entry_id=entry.id,
             target_date=target_date,
             status="ACCEPTED",
         ).order_by(LectureSwap.id.desc()).first()
 
-        # Validate faculty authorization (assigned faculty OR accepted substitute/swap for this date)
         if not is_admin:
-            is_assigned = (entry.faculty and entry.faculty.user_id == faculty_user_id)
+            is_assigned = bool(entry.faculty and entry.faculty.user_id == faculty_user_id)
             if not is_assigned:
-                from app.models.user import FacultyProfile
                 fac_profile = FacultyProfile.query.filter_by(user_id=faculty_user_id).first()
                 has_swap = bool(active_swap and fac_profile and active_swap.substitute_faculty_id == fac_profile.id)
                 if not has_swap:
                     return None, "Unauthorized: You are not assigned or authorized to conduct this lecture.", 403
+
+        eligible_students, err = AttendanceService.get_eligible_students_for_lecture(timetable_entry_id)
+        if err:
+            return None, err, 400
+
+        if not eligible_students:
+            return None, "No active students are enrolled in this class to receive attendance.", 400
+
+        eligible_ids_set = {s.id for s in eligible_students}
+        absent_set = set(absent_student_ids or [])
+        invalid_ids = absent_set - eligible_ids_set
+        if invalid_ids:
+            return None, f"Invalid student IDs submitted: {list(invalid_ids)}. They are not enrolled in this class.", 400
+
+        return {
+            "entry": entry,
+            "target_date": target_date,
+            "active_swap": active_swap,
+            "eligible_students": eligible_students,
+            "absent_set": absent_set,
+        }, None, 200
+
+    @staticmethod
+    def submit_absent_first_attendance(
+        faculty_user_id: int,
+        timetable_entry_id: int,
+        lecture_date_str: str,
+        absent_student_ids: list,
+        notes: str = None,
+        is_admin: bool = False
+    ):
+        """
+        Executes absent-first attendance submission for a lecture and date.
+        """
+        ctx, err_msg, err_code = AttendanceService._validate_and_prepare_attendance(
+            faculty_user_id=faculty_user_id,
+            timetable_entry_id=timetable_entry_id,
+            lecture_date_str=lecture_date_str,
+            absent_student_ids=absent_student_ids,
+            is_admin=is_admin,
+        )
+        if err_msg:
+            return None, err_msg, err_code
+
+        entry = ctx["entry"]
+        target_date = ctx["target_date"]
+        active_swap = ctx["active_swap"]
+        eligible_students = ctx["eligible_students"]
+        absent_set = ctx["absent_set"]
 
         # Prevent duplicate session for the same timetable entry and date
         existing_session = AttendanceSession.query.filter_by(
@@ -96,24 +128,8 @@ class AttendanceService:
             return None, (
                 f"Attendance for this lecture on {target_date.isoformat()} has already been "
                 f"submitted (Status: {existing_session.status}). Duplicate submissions are prohibited. "
-                "Please submit a correction request if revisions are needed."
+                "Please use Edit Attendance or submit a correction request if revisions are needed."
             ), 409
-
-        # Retrieve authoritative enrolled students
-        eligible_students, err = AttendanceService.get_eligible_students_for_lecture(timetable_entry_id)
-        if err:
-            return None, err, 400
-
-        if not eligible_students:
-            return None, "No active students are enrolled in this class to receive attendance.", 400
-
-        eligible_ids_set = {s.id for s in eligible_students}
-        absent_set = set(absent_student_ids or [])
-
-        # Validate that all absent_student_ids belong to this class
-        invalid_ids = absent_set - eligible_ids_set
-        if invalid_ids:
-            return None, f"Invalid student IDs submitted: {list(invalid_ids)}. They are not enrolled in this class.", 400
 
         # Begin transactional recording
         actual_subject_id = (
@@ -182,6 +198,95 @@ class AttendanceService:
         except Exception as e:
             db.session.rollback()
             print(f"[Attendance Submission Error] Transaction rolled back: {e}")
+            return None, f"Database transaction failed: {str(e)}", 500
+
+    @staticmethod
+    def update_absent_first_attendance(
+        faculty_user_id: int,
+        timetable_entry_id: int,
+        lecture_date_str: str,
+        absent_student_ids: list,
+        notes: str = None,
+        is_admin: bool = False,
+    ):
+        """Updates an already finalized attendance session for a lecture and date."""
+        ctx, err_msg, err_code = AttendanceService._validate_and_prepare_attendance(
+            faculty_user_id=faculty_user_id,
+            timetable_entry_id=timetable_entry_id,
+            lecture_date_str=lecture_date_str,
+            absent_student_ids=absent_student_ids,
+            is_admin=is_admin,
+        )
+        if err_msg:
+            return None, err_msg, err_code
+
+        target_date = ctx["target_date"]
+        eligible_students = ctx["eligible_students"]
+        absent_set = ctx["absent_set"]
+
+        existing_session = AttendanceSession.query.filter_by(
+            timetable_entry_id=timetable_entry_id,
+            lecture_date=target_date,
+        ).first()
+        if not existing_session:
+            return None, f"No marked attendance found for {target_date.isoformat()} to edit.", 404
+
+        try:
+            records_by_student = {r.student_id: r for r in existing_session.records}
+            newly_absent_students = []
+            now_utc = datetime.utcnow()
+
+            for student in eligible_students:
+                new_status = "ABSENT" if student.id in absent_set else "PRESENT"
+                existing_rec = records_by_student.get(student.id)
+                if existing_rec:
+                    if existing_rec.status != new_status:
+                        if new_status == "ABSENT":
+                            newly_absent_students.append(student)
+                        existing_rec.status = new_status
+                        existing_rec.marked_at = now_utc
+                else:
+                    if new_status == "ABSENT":
+                        newly_absent_students.append(student)
+                    db.session.add(AttendanceRecord(
+                        session_id=existing_session.id,
+                        student_id=student.id,
+                        status=new_status,
+                        marked_at=now_utc,
+                    ))
+
+            if notes is not None:
+                existing_session.submission_notes = notes
+            existing_session.submitted_by_id = faculty_user_id
+            existing_session.updated_at = now_utc
+
+            db.session.commit()
+
+            AuditService.log(
+                action="ATTENDANCE_UPDATED",
+                user_id=faculty_user_id,
+                entity_type="AttendanceSession",
+                entity_id=existing_session.id,
+                details={
+                    "timetable_entry_id": timetable_entry_id,
+                    "date": target_date.isoformat(),
+                    "total_students": len(eligible_students),
+                    "absent_count": len(absent_set),
+                    "present_count": len(eligible_students) - len(absent_set),
+                },
+            )
+
+            for abs_student in newly_absent_students:
+                try:
+                    NotificationService.notify_absence(abs_student, existing_session)
+                except Exception as notif_err:
+                    print(f"[Notice] Failed to notify absence: {notif_err}")
+
+            return existing_session.to_dict(include_records=True), None, 200
+
+        except Exception as e:
+            db.session.rollback()
+            print(f"[Attendance Update Error] Transaction rolled back: {e}")
             return None, f"Database transaction failed: {str(e)}", 500
 
     @staticmethod

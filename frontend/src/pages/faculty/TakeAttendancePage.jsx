@@ -16,7 +16,9 @@ import {
   HelpCircle,
   Clock,
   MapPin,
-  Calendar
+  Calendar,
+  Pencil,
+  RotateCcw
 } from 'lucide-react';
 
 export const TakeAttendancePage = () => {
@@ -31,7 +33,10 @@ export const TakeAttendancePage = () => {
   const [lectureInfo, setLectureInfo] = useState(null);
   const [students, setStudents] = useState([]);
   const [absentIds, setAbsentIds] = useState(new Set());
+  const [savedAbsentSnapshot, setSavedAbsentSnapshot] = useState(new Set());
+  const [sessionId, setSessionId] = useState(null);
   const [isAlreadySubmitted, setIsAlreadySubmitted] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState('ALL'); // 'ALL' or 'ABSENT_ONLY'
   const [notes, setNotes] = useState('');
@@ -59,7 +64,10 @@ export const TakeAttendancePage = () => {
       if (res.success && res.data) {
         const data = res.data;
         setLectureInfo(data.lecture);
+        setSessionId(data.session_id || null);
         setIsAlreadySubmitted(data.is_already_submitted);
+        setIsEditing(false);
+        setNotes(data.session_notes || '');
 
         const sortedStudents = [...(data.students || [])].sort((a, b) => {
           const na = /^\d+$/.test(String(a.roll_number || '').trim()) ? Number(a.roll_number) : Number.MAX_SAFE_INTEGER;
@@ -75,6 +83,7 @@ export const TakeAttendancePage = () => {
         });
         setStudents(sortedStudents);
         setAbsentIds(initialAbsent);
+        setSavedAbsentSnapshot(new Set(initialAbsent));
       }
     } catch (err) {
       setErrorMsg(err.message);
@@ -83,9 +92,29 @@ export const TakeAttendancePage = () => {
     }
   };
 
+  const isReadOnly = isAlreadySubmitted && !isEditing;
+
+  const handleDateChange = (newDate) => {
+    if (!newDate) return;
+    setSuccessMsg('');
+    navigate(`/faculty/attendance/${lectureId}?date=${newDate}`, { replace: true });
+  };
+
+  const handleStartEdit = () => {
+    setSavedAbsentSnapshot(new Set(absentIds));
+    setSuccessMsg('');
+    setErrorMsg('');
+    setIsEditing(true);
+  };
+
+  const handleCancelEdit = () => {
+    setAbsentIds(new Set(savedAbsentSnapshot));
+    setIsEditing(false);
+  };
+
   // Toggle individual student absent status
   const toggleAbsent = (studentProfileId) => {
-    if (isAlreadySubmitted) return;
+    if (isReadOnly) return;
     setAbsentIds((prev) => {
       const next = new Set(prev);
       if (next.has(studentProfileId)) {
@@ -98,12 +127,12 @@ export const TakeAttendancePage = () => {
   };
 
   const markAllPresent = () => {
-    if (isAlreadySubmitted) return;
+    if (isReadOnly) return;
     setAbsentIds(new Set());
   };
 
   const selectAllAbsent = () => {
-    if (isAlreadySubmitted) return;
+    if (isReadOnly) return;
     const all = new Set(students.map((s) => s.student_profile_id));
     setAbsentIds(all);
   };
@@ -139,10 +168,17 @@ export const TakeAttendancePage = () => {
         absent_student_ids: Array.from(absentIds),
         notes: notes.trim(),
       };
-      const res = await facultyApi.submitAttendance(lectureId, payload);
+      const res = isEditing
+        ? await facultyApi.updateAttendance(lectureId, payload)
+        : await facultyApi.submitAttendance(lectureId, payload);
       if (res.success) {
-        setSuccessMsg('Attendance finalized and securely saved to PostgreSQL.');
+        setSuccessMsg(
+          isEditing
+            ? 'Attendance updated and saved to database successfully.'
+            : 'Attendance finalized and securely saved to PostgreSQL.'
+        );
         setIsAlreadySubmitted(true);
+        setIsEditing(false);
         loadRoster();
       }
     } catch (err) {
@@ -165,7 +201,7 @@ export const TakeAttendancePage = () => {
 
     try {
       const res = await facultyApi.requestCorrection({
-        session_id: lectureInfo.session_id,
+        session_id: sessionId,
         student_id: correctionTargetStudent.student_profile_id,
         requested_status: correctionRequestedStatus,
         reason: correctionReason,
@@ -182,6 +218,8 @@ export const TakeAttendancePage = () => {
   if (loading) return <LoadingSpinner text="Retrieving class roster and validating lecture authorization..." />;
 
   const absentStudentObjects = students.filter((s) => absentIds.has(s.student_profile_id));
+  const selectedDayName = new Date(`${lectureDate}T00:00:00`).toLocaleDateString('en-US', { weekday: 'long' });
+  const dayMismatch = Boolean(lectureInfo?.day_of_week && selectedDayName && lectureInfo.day_of_week !== selectedDayName);
 
   return (
     <div className="space-y-6 pb-20">
@@ -195,7 +233,11 @@ export const TakeAttendancePage = () => {
         </button>
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-2xl">
-            {isAlreadySubmitted ? 'Inspect Finalized Attendance' : 'Take Attendance (Absent-First)'}
+            {isEditing
+              ? 'Edit Marked Attendance'
+              : isAlreadySubmitted
+              ? 'Inspect / Edit Marked Attendance'
+              : 'Take Attendance (Absent-First)'}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {lectureInfo?.subject_name} &bull; Class {lectureInfo?.class_code} - Sec {lectureInfo?.section}
@@ -232,9 +274,16 @@ export const TakeAttendancePage = () => {
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-              <span className="flex items-center gap-1">
-                <Calendar className="h-3.5 w-3.5 text-indigo-500" /> {lectureDate}
-              </span>
+              <label className="flex items-center gap-1.5">
+                <Calendar className="h-3.5 w-3.5 text-indigo-500" />
+                <span className="font-semibold text-slate-700 dark:text-slate-300">Date:</span>
+                <input
+                  type="date"
+                  value={lectureDate}
+                  onChange={(e) => handleDateChange(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-800 focus:border-indigo-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </label>
               <span className="flex items-center gap-1">
                 <Clock className="h-3.5 w-3.5 text-indigo-500" /> {lectureInfo?.start_time} - {lectureInfo?.end_time}
               </span>
@@ -242,13 +291,40 @@ export const TakeAttendancePage = () => {
                 <MapPin className="h-3.5 w-3.5 text-indigo-500" /> {lectureInfo?.room_number || 'Room TBD'}
               </span>
             </div>
+            {dayMismatch && (
+              <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 mt-1">
+                Note: Regular schedule is {lectureInfo.day_of_week}, while {lectureDate} is {selectedDayName}. You can still mark or edit attendance for this date.
+              </p>
+            )}
           </div>
 
-          <div className="flex items-center gap-2">
-            {isAlreadySubmitted ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                <ShieldCheck className="h-4 w-4" /> Finalized in Database
-              </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {isEditing ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
+                  <Pencil className="h-3.5 w-3.5" /> Editing Mode
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 transition"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Cancel Edit
+                </button>
+              </>
+            ) : isAlreadySubmitted ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                  <ShieldCheck className="h-4 w-4" /> Finalized in Database
+                </span>
+                <button
+                  type="button"
+                  onClick={handleStartEdit}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 transition"
+                >
+                  <Pencil className="h-3.5 w-3.5" /> Edit Attendance
+                </button>
+              </>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
                 <Clock className="h-4 w-4" /> Pending Submission
@@ -265,14 +341,17 @@ export const TakeAttendancePage = () => {
         )}
 
         {/* Absent-First Workflow Explainer Tip */}
-        {!isAlreadySubmitted && (
+        {!isReadOnly && (
           <div className="mt-4 rounded-xl bg-indigo-50/70 p-3 text-xs text-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200 border border-indigo-100 dark:border-indigo-900/50 flex items-start gap-2">
             <HelpCircle className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400 mt-0.5" />
             <div>
-              <p className="font-bold">Absent-First Workflow Active:</p>
+              <p className="font-bold">
+                {isEditing ? 'Editing Saved Attendance:' : 'Absent-First Workflow Active:'}
+              </p>
               <p className="text-[11px] opacity-90 mt-0.5">
-                All <strong>{totalEligible}</strong> enrolled students are marked <strong>PRESENT</strong> by default.
-                Simply check the checkbox next to any student who is <strong>ABSENT</strong>.
+                {isEditing
+                  ? 'Toggle checkboxes below to change any student between Present and Absent, then click "Save Updated Attendance".'
+                  : <>All <strong>{totalEligible}</strong> enrolled students are marked <strong>PRESENT</strong> by default. Simply check the checkbox next to any student who is <strong>ABSENT</strong>.</>}
               </p>
             </div>
           </div>
@@ -317,7 +396,7 @@ export const TakeAttendancePage = () => {
             </button>
           </div>
 
-          {!isAlreadySubmitted && (
+          {!isReadOnly && (
             <>
               <button
                 onClick={markAllPresent}
@@ -347,7 +426,7 @@ export const TakeAttendancePage = () => {
                 <th className="py-3 px-4">Student Name</th>
                 <th className="py-3 px-4">Student ID</th>
                 <th className="py-3 px-4">Current Status</th>
-                {isAlreadySubmitted && <th className="py-3 px-4 text-right">Actions</th>}
+                {isAlreadySubmitted && !isEditing && <th className="py-3 px-4 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -363,7 +442,7 @@ export const TakeAttendancePage = () => {
                   return (
                     <tr
                       key={s.student_profile_id}
-                      onClick={() => !isAlreadySubmitted && toggleAbsent(s.student_profile_id)}
+                      onClick={() => !isReadOnly && toggleAbsent(s.student_profile_id)}
                       className={`cursor-pointer transition ${
                         isAbsent
                           ? 'bg-rose-50/60 dark:bg-rose-950/20 hover:bg-rose-50 dark:hover:bg-rose-950/30'
@@ -373,7 +452,7 @@ export const TakeAttendancePage = () => {
                       <td className="py-3 px-4 text-center" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
-                          disabled={isAlreadySubmitted}
+                          disabled={isReadOnly}
                           checked={isAbsent}
                           onChange={() => toggleAbsent(s.student_profile_id)}
                           className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 dark:border-slate-700 dark:bg-slate-800"
@@ -399,7 +478,7 @@ export const TakeAttendancePage = () => {
                           </span>
                         )}
                       </td>
-                      {isAlreadySubmitted && (
+                      {isAlreadySubmitted && !isEditing && (
                         <td className="py-3 px-4 text-right" onClick={(e) => e.stopPropagation()}>
                           <button
                             onClick={() => handleOpenCorrection(s)}
@@ -444,18 +523,38 @@ export const TakeAttendancePage = () => {
           </div>
 
           <div className="flex items-center gap-2">
-            {!isAlreadySubmitted ? (
-              <button
-                onClick={() => setConfirmModalOpen(true)}
-                disabled={submitting || totalEligible === 0}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-2.5 text-xs font-bold text-white shadow-lg shadow-indigo-500/25 hover:bg-indigo-700 disabled:opacity-50 transition"
-              >
-                <Send className="h-4 w-4" />
-                <span>Review & Submit Attendance</span>
-              </button>
+            {!isReadOnly ? (
+              <>
+                {isEditing && (
+                  <button
+                    type="button"
+                    onClick={handleCancelEdit}
+                    className="rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 transition"
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button
+                  onClick={() => setConfirmModalOpen(true)}
+                  disabled={submitting || totalEligible === 0}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-2.5 text-xs font-bold text-white shadow-lg shadow-indigo-500/25 hover:bg-indigo-700 disabled:opacity-50 transition"
+                >
+                  <Send className="h-4 w-4" />
+                  <span>{isEditing ? 'Save Updated Attendance' : 'Review & Submit Attendance'}</span>
+                </button>
+              </>
             ) : (
-              <div className="flex items-center gap-2 text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                <CheckCircle2 className="h-4 w-4" /> Attendance Saved & Locked
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="h-4 w-4" /> Attendance Saved
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStartEdit}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-md hover:bg-indigo-700 transition"
+                >
+                  <Pencil className="h-3.5 w-3.5" /> Edit Attendance
+                </button>
               </div>
             )}
           </div>
@@ -466,7 +565,7 @@ export const TakeAttendancePage = () => {
       <Modal
         isOpen={confirmModalOpen}
         onClose={() => setConfirmModalOpen(false)}
-        title="Review & Confirm Attendance Submission"
+        title={isEditing ? 'Confirm Updated Attendance' : 'Review & Confirm Attendance Submission'}
         maxWidth="max-w-lg"
       >
         <div className="space-y-4">
@@ -528,7 +627,7 @@ export const TakeAttendancePage = () => {
               disabled={submitting}
               className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700 shadow-md shadow-indigo-500/20 disabled:opacity-50"
             >
-              {submitting ? 'Recording...' : 'Confirm & Finalize Attendance'}
+              {submitting ? 'Saving...' : isEditing ? 'Confirm & Update Attendance' : 'Confirm & Finalize Attendance'}
             </button>
           </div>
         </div>

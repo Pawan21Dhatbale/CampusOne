@@ -169,3 +169,72 @@ def test_students_sorted_serially_by_numeric_roll_number(client, init_database):
     assert roster_res.status_code == 200
     roster_rolls = [s["roll_number"] for s in roster_res.get_json()["data"]["students"][:12]]
     assert roster_rolls == [str(i) for i in range(1, 13)]
+
+
+def test_edit_marked_attendance_and_history_missed_dates(client, init_database):
+    """
+    Verifies:
+    1) Faculty history lists both NOT_MARKED past dates and MARKED dates.
+    2) Faculty can mark a forgotten past date afterwards.
+    3) Faculty can edit already marked attendance via PUT.
+    """
+    token = get_token_for(client, "faculty1@test.edu", "Faculty@123")
+    headers = {"Authorization": f"Bearer {token}"}
+    entry = TimetableEntry.query.filter_by(day_of_week="Monday").first()
+    students = StudentProfile.query.order_by(*StudentProfile.roll_sort_clauses()).all()
+
+    # Check history over last 14 days -> Monday slot(s) should appear as NOT_MARKED / PENDING
+    hist_res = client.get("/api/v1/faculty/history?days=14", headers=headers)
+    assert hist_res.status_code == 200
+    hist_data = hist_res.get_json()["data"]
+    assert hist_data["summary"]["not_marked_count"] >= 1
+    unmarked_item = next(
+        item for item in hist_data["schedule_log"]
+        if item["timetable_entry_id"] == entry.id and not item["is_marked"]
+    )
+    past_date = unmarked_item["lecture_date"]
+
+    # Mark forgotten attendance for that past date
+    mark_res = client.post(
+        f"/api/v1/faculty/lectures/{entry.id}/attendance",
+        headers=headers,
+        json={
+            "date": past_date,
+            "absent_student_ids": [students[0].id],
+            "notes": "Marked later",
+        },
+    )
+    assert mark_res.status_code == 201
+    assert mark_res.get_json()["data"]["attendance_session"]["absent_count"] == 1
+
+    # History now shows that exact date as MARKED
+    hist_res2 = client.get("/api/v1/faculty/history?days=14", headers=headers)
+    assert hist_res2.status_code == 200
+    marked_item = next(
+        item for item in hist_res2.get_json()["data"]["schedule_log"]
+        if item["timetable_entry_id"] == entry.id and item["lecture_date"] == past_date
+    )
+    assert marked_item["is_marked"] is True
+    assert marked_item["mark_status"] == "MARKED"
+
+    # Edit the already marked attendance (switch absent from student 0 to students 1 & 2)
+    edit_res = client.put(
+        f"/api/v1/faculty/lectures/{entry.id}/attendance",
+        headers=headers,
+        json={
+            "date": past_date,
+            "absent_student_ids": [students[1].id, students[2].id],
+            "notes": "Updated after correction",
+        },
+    )
+    assert edit_res.status_code == 200
+    updated_sess = edit_res.get_json()["data"]["attendance_session"]
+    assert updated_sess["absent_count"] == 2
+    assert updated_sess["present_count"] == len(students) - 2
+    assert updated_sess["submission_notes"] == "Updated after correction"
+
+    # Student 0 is now PRESENT, Student 1 is ABSENT
+    rec_map = {r["student_id"]: r["status"] for r in updated_sess["records"]}
+    assert rec_map[students[0].id] == "PRESENT"
+    assert rec_map[students[1].id] == "ABSENT"
+    assert rec_map[students[2].id] == "ABSENT"

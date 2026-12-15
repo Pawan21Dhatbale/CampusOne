@@ -1,5 +1,5 @@
 """Faculty REST API routes: timetable, absent-first attendance taking, student rosters, and history."""
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from flask import Blueprint, request
 from flask_jwt_extended import current_user
 from sqlalchemy import or_
@@ -178,6 +178,33 @@ def get_faculty_timetable():
         for s in away_swaps:
             swaps_away_map[(s.timetable_entry_id, s.target_date)] = s
 
+    # Batch fetch attendance sessions for this week so we know which dates are already marked
+    week_entry_ids = list({e.id for e in entries})
+    substitutions = (
+        LectureSwap.query
+        .filter(
+            LectureSwap.substitute_faculty_id == faculty.id,
+            LectureSwap.status == "ACCEPTED",
+            LectureSwap.target_date >= monday,
+            LectureSwap.target_date <= saturday,
+        )
+        .order_by(LectureSwap.target_date.asc())
+        .all()
+    )
+    for sub in substitutions:
+        if sub.timetable_entry_id:
+            week_entry_ids.append(sub.timetable_entry_id)
+
+    week_sessions_map = {}
+    if week_entry_ids:
+        week_sessions = AttendanceSession.query.filter(
+            AttendanceSession.timetable_entry_id.in_(list(set(week_entry_ids))),
+            AttendanceSession.lecture_date >= monday,
+            AttendanceSession.lecture_date <= saturday,
+        ).all()
+        for sess in week_sessions:
+            week_sessions_map[(sess.timetable_entry_id, sess.lecture_date)] = sess
+
     result = []
     for entry in entries:
         item = entry.to_dict()
@@ -197,30 +224,13 @@ def get_faculty_timetable():
             item["substitute_subject_name"] = sub_subject.name if sub_subject else None
             item["substitute_subject_code"] = sub_subject.code if sub_subject else None
 
-        if slot_date and slot_date == today:
-            session = AttendanceSession.query.filter_by(
-                timetable_entry_id=entry.id,
-                lecture_date=today
-            ).first()
-            item["attendance_taken_today"] = bool(session)
-            item["session_id"] = session.id if session else None
-        else:
-            item["attendance_taken_today"] = False
-            item["session_id"] = None
+        sess = week_sessions_map.get((entry.id, slot_date)) if slot_date else None
+        item["attendance_taken"] = bool(sess)
+        item["attendance_taken_today"] = bool(sess and slot_date == today)
+        item["session_id"] = sess.id if sess else None
         result.append(item)
 
     # Include lectures accepted by this faculty as substitute in the selected week
-    substitutions = (
-        LectureSwap.query
-        .filter(
-            LectureSwap.substitute_faculty_id == faculty.id,
-            LectureSwap.status == "ACCEPTED",
-            LectureSwap.target_date >= monday,
-            LectureSwap.target_date <= saturday,
-        )
-        .order_by(LectureSwap.target_date.asc())
-        .all()
-    )
     for sub in substitutions:
         lec = sub.timetable_entry
         if not lec or not lec.is_active:
@@ -232,16 +242,10 @@ def get_faculty_timetable():
         item["is_swapped_away"] = False
         req_user = sub.requesting_faculty.user if sub.requesting_faculty else None
         item["substitute_for"] = req_user.full_name if req_user else "Colleague"
-        if sub.target_date == today:
-            session = AttendanceSession.query.filter_by(
-                timetable_entry_id=lec.id,
-                lecture_date=today
-            ).first()
-            item["attendance_taken_today"] = bool(session)
-            item["session_id"] = session.id if session else None
-        else:
-            item["attendance_taken_today"] = False
-            item["session_id"] = None
+        sess = week_sessions_map.get((lec.id, sub.target_date))
+        item["attendance_taken"] = bool(sess)
+        item["attendance_taken_today"] = bool(sess and sub.target_date == today)
+        item["session_id"] = sess.id if sess else None
         result.append(item)
 
     result.sort(key=lambda x: (x.get("date") or "", x.get("start_time") or "00:00"))
@@ -330,6 +334,7 @@ def get_lecture_students(id):
             "is_already_submitted": bool(existing_session),
             "session_id": existing_session.id if existing_session else None,
             "session_status": existing_session.status if existing_session else None,
+            "session_notes": existing_session.submission_notes if existing_session else "",
             "students": student_list,
             "total_students": len(student_list),
         },
@@ -366,6 +371,37 @@ def submit_attendance(id):
         data={"attendance_session": result},
         message="Attendance recorded and finalized successfully.",
         status_code=201
+    )
+
+
+@faculty_bp.route("/lectures/<int:id>/attendance", methods=["PUT"])
+@role_required("faculty")
+def update_attendance(id):
+    """
+    Updates an already marked/finalized attendance session for a lecture and date.
+    Request body: { "date": "YYYY-MM-DD", "absent_student_ids": [1, 2, ...], "notes": "..." }
+    """
+    data = request.get_json() or {}
+    lecture_date = data.get("date") or date.today().isoformat()
+    absent_ids = data.get("absent_student_ids", [])
+    notes = data.get("notes")
+
+    result, error_msg, status_code = AttendanceService.update_absent_first_attendance(
+        faculty_user_id=current_user.id,
+        timetable_entry_id=id,
+        lecture_date_str=lecture_date,
+        absent_student_ids=absent_ids,
+        notes=notes,
+        is_admin=(current_user.role == "admin"),
+    )
+
+    if error_msg:
+        return error_response(message=error_msg, status_code=status_code)
+
+    return success_response(
+        data={"attendance_session": result},
+        message="Attendance updated successfully.",
+        status_code=200,
     )
 
 
@@ -434,8 +470,17 @@ def request_attendance_correction():
 @faculty_bp.route("/history", methods=["GET"])
 @role_required("faculty")
 def get_faculty_history():
-    """Returns list of past attendance sessions finalized by this faculty member."""
+    """
+    Returns finalized attendance sessions AND a date-by-date schedule log
+    showing which scheduled dates were marked vs not marked (for late marking).
+    """
     fac_id = current_user.faculty_profile.id
+    days = request.args.get("days", default=30, type=int)
+    days = max(1, min(days, 90))
+
+    today = date.today()
+    start_date = today - timedelta(days=days - 1)
+
     sessions = (
         AttendanceSession.query
         .join(AttendanceSession.timetable_entry)
@@ -446,11 +491,174 @@ def get_faculty_history():
             )
         )
         .order_by(AttendanceSession.lecture_date.desc(), AttendanceSession.id.desc())
-        .limit(100)
+        .limit(150)
         .all()
     )
+
+    # Regular timetable slots for this faculty
+    regular_entries = (
+        TimetableEntry.query
+        .filter_by(faculty_id=fac_id, is_active=True)
+        .order_by(TimetableEntry.start_time.asc())
+        .all()
+    )
+    reg_by_day = {}
+    for entry in regular_entries:
+        reg_by_day.setdefault(entry.day_of_week, []).append(entry)
+
+    # Swaps affecting this faculty in the date window
+    reg_entry_ids = [e.id for e in regular_entries]
+    swapped_away_keys = set()
+    if reg_entry_ids:
+        away_swaps = LectureSwap.query.filter(
+            LectureSwap.timetable_entry_id.in_(reg_entry_ids),
+            LectureSwap.status == "ACCEPTED",
+            LectureSwap.target_date >= start_date,
+            LectureSwap.target_date <= today,
+        ).all()
+        swapped_away_keys = {(s.timetable_entry_id, s.target_date) for s in away_swaps}
+
+    swapped_in_by_date = {}
+    in_swaps = LectureSwap.query.filter(
+        LectureSwap.substitute_faculty_id == fac_id,
+        LectureSwap.status == "ACCEPTED",
+        LectureSwap.target_date >= start_date,
+        LectureSwap.target_date <= today,
+    ).all()
+    all_relevant_entry_ids = set(reg_entry_ids)
+    for sw in in_swaps:
+        if sw.timetable_entry_id:
+            all_relevant_entry_ids.add(sw.timetable_entry_id)
+        swapped_in_by_date.setdefault(sw.target_date, []).append(sw)
+
+    # Map (timetable_entry_id, lecture_date) -> AttendanceSession
+    session_by_key = {}
+    if all_relevant_entry_ids:
+        window_sessions = AttendanceSession.query.filter(
+            AttendanceSession.timetable_entry_id.in_(list(all_relevant_entry_ids)),
+            AttendanceSession.lecture_date >= start_date,
+            AttendanceSession.lecture_date <= today,
+        ).all()
+        for sess in window_sessions:
+            session_by_key[(sess.timetable_entry_id, sess.lecture_date)] = sess
+
+    schedule_log = []
+    seen_keys = set()
+
+    for offset in range(days):
+        curr_date = today - timedelta(days=offset)
+        day_name = curr_date.strftime("%A")
+
+        # 1. Regular scheduled slots (unless swapped away)
+        for entry in reg_by_day.get(day_name, []):
+            if (entry.id, curr_date) in swapped_away_keys:
+                continue
+            seen_keys.add((entry.id, curr_date))
+            sess = session_by_key.get((entry.id, curr_date))
+            if sess:
+                s_dict = sess.to_dict()
+                schedule_log.append({
+                    **s_dict,
+                    "day_of_week": day_name,
+                    "is_marked": True,
+                    "mark_status": "MARKED",
+                    "session_id": sess.id,
+                })
+            else:
+                schedule_log.append({
+                    "id": f"pending-{entry.id}-{curr_date.isoformat()}",
+                    "session_id": None,
+                    "timetable_entry_id": entry.id,
+                    "lecture_date": curr_date.isoformat(),
+                    "day_of_week": day_name,
+                    "subject_id": entry.subject_id,
+                    "subject_name": entry.subject.name if entry.subject else None,
+                    "subject_code": entry.subject.code if entry.subject else None,
+                    "class_name": entry.class_ref.name if entry.class_ref else None,
+                    "class_code": entry.class_ref.code if entry.class_ref else None,
+                    "section": entry.class_ref.section if entry.class_ref else None,
+                    "start_time": entry.start_time.strftime("%H:%M") if entry.start_time else None,
+                    "end_time": entry.end_time.strftime("%H:%M") if entry.end_time else None,
+                    "room_number": entry.room_number,
+                    "is_marked": False,
+                    "mark_status": "PENDING" if curr_date == today else "NOT_MARKED",
+                    "is_swapped": False,
+                    "total_students": None,
+                    "present_count": None,
+                    "absent_count": None,
+                    "attendance_percentage": None,
+                })
+
+        # 2. Swapped-in slots covered by this faculty
+        for sw in swapped_in_by_date.get(curr_date, []):
+            entry = sw.timetable_entry
+            if not entry or not entry.is_active:
+                continue
+            seen_keys.add((entry.id, curr_date))
+            sess = session_by_key.get((entry.id, curr_date))
+            eff_sub = sw.substitute_subject or entry.subject
+            if sess:
+                s_dict = sess.to_dict()
+                schedule_log.append({
+                    **s_dict,
+                    "day_of_week": day_name,
+                    "is_marked": True,
+                    "mark_status": "MARKED",
+                    "is_swapped": True,
+                    "session_id": sess.id,
+                })
+            else:
+                schedule_log.append({
+                    "id": f"pending-swap-{entry.id}-{curr_date.isoformat()}",
+                    "session_id": None,
+                    "timetable_entry_id": entry.id,
+                    "lecture_date": curr_date.isoformat(),
+                    "day_of_week": day_name,
+                    "subject_id": eff_sub.id if eff_sub else entry.subject_id,
+                    "subject_name": eff_sub.name if eff_sub else None,
+                    "subject_code": eff_sub.code if eff_sub else None,
+                    "class_name": entry.class_ref.name if entry.class_ref else None,
+                    "class_code": entry.class_ref.code if entry.class_ref else None,
+                    "section": entry.class_ref.section if entry.class_ref else None,
+                    "start_time": entry.start_time.strftime("%H:%M") if entry.start_time else None,
+                    "end_time": entry.end_time.strftime("%H:%M") if entry.end_time else None,
+                    "room_number": entry.room_number,
+                    "is_marked": False,
+                    "mark_status": "PENDING" if curr_date == today else "NOT_MARKED",
+                    "is_swapped": True,
+                    "total_students": None,
+                    "present_count": None,
+                    "absent_count": None,
+                    "attendance_percentage": None,
+                })
+
+    # Include any manually marked sessions in this window that occurred on an off-schedule date
+    for sess in sessions:
+        if start_date <= sess.lecture_date <= today and (sess.timetable_entry_id, sess.lecture_date) not in seen_keys:
+            s_dict = sess.to_dict()
+            schedule_log.append({
+                **s_dict,
+                "day_of_week": sess.lecture_date.strftime("%A"),
+                "is_marked": True,
+                "mark_status": "MARKED",
+                "session_id": sess.id,
+            })
+
+    schedule_log.sort(key=lambda x: (x.get("lecture_date") or "", x.get("start_time") or ""), reverse=True)
+    marked_count = sum(1 for item in schedule_log if item["is_marked"])
+    not_marked_count = len(schedule_log) - marked_count
+
     return success_response(
-        data={"sessions": [s.to_dict() for s in sessions]},
+        data={
+            "sessions": [s.to_dict() for s in sessions],
+            "schedule_log": schedule_log,
+            "summary": {
+                "days": days,
+                "total_scheduled": len(schedule_log),
+                "marked_count": marked_count,
+                "not_marked_count": not_marked_count,
+            },
+        },
         message="Faculty attendance history retrieved successfully."
     )
 

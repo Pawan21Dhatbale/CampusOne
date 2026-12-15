@@ -5,9 +5,10 @@ export const facultyApi = {
   getTimetable: (params) => axiosClient.get('/faculty/timetable', { params }),
   getLectureStudents: (lectureId, dateStr) => axiosClient.get(`/faculty/lectures/${lectureId}/students`, { params: { date: dateStr } }),
   submitAttendance: (lectureId, payload) => axiosClient.post(`/faculty/lectures/${lectureId}/attendance`, payload),
+  updateAttendance: (lectureId, payload) => axiosClient.put(`/faculty/lectures/${lectureId}/attendance`, payload),
   getLectureAttendance: (lectureId, dateStr) => axiosClient.get(`/faculty/lectures/${lectureId}/attendance`, { params: { date: dateStr } }),
   requestCorrection: (payload) => axiosClient.post('/faculty/attendance-corrections', payload),
-  getHistory: () => axiosClient.get('/faculty/history'),
+  getHistory: (params) => axiosClient.get('/faculty/history', { params }),
 
   // Lecture Swaps & Substitutions
   getSwaps: () => axiosClient.get('/faculty/swaps'),

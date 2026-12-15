@@ -72,6 +72,17 @@ export const FacultyTimetablePage = () => {
           <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-slate-900">
             <button
               type="button"
+              onClick={() => setWeekOffset(-1)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                weekOffset === -1
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              Last Week
+            </button>
+            <button
+              type="button"
               onClick={() => setWeekOffset(0)}
               className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                 weekOffset === 0
@@ -228,9 +239,9 @@ export const FacultyTimetablePage = () => {
 
                         {e.is_swapped_away ? (
                           <span className="text-[10px] text-slate-400 font-medium">Swapped</span>
-                        ) : isToday ? (
+                        ) : (e.date || dayDateStr) && (e.date || dayDateStr) <= todayDate ? (
                           <div className="flex items-center gap-2">
-                            {e.attendance_taken_today ? (
+                            {e.attendance_taken ? (
                               <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
                                 <CheckCircle2 className="h-3.5 w-3.5" /> Marked
                               </span>
@@ -241,10 +252,10 @@ export const FacultyTimetablePage = () => {
                             )}
 
                             <button
-                              onClick={() => navigate(`/faculty/attendance/${e.id}?date=${todayDate}`)}
+                              onClick={() => navigate(`/faculty/attendance/${e.id}?date=${e.date || dayDateStr}`)}
                               className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700 shadow-sm transition"
                             >
-                              <span>{e.attendance_taken_today ? 'View' : 'Take'}</span>
+                              <span>{e.attendance_taken ? 'Edit / View' : 'Mark'}</span>
                               <ArrowRight className="h-3 w-3" />
                             </button>
                           </div>
