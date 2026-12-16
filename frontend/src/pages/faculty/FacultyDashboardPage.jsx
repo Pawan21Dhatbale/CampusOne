@@ -56,16 +56,16 @@ export const FacultyDashboardPage = () => {
   return (
     <div className="space-y-6">
       {/* Welcome banner */}
-      <div className="rounded-2xl bg-gradient-to-r from-indigo-600 to-indigo-800 p-6 text-white shadow-lg shadow-indigo-500/20">
+      <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-white via-slate-50 to-slate-100/80 p-6 text-slate-900 shadow-sm dark:border-slate-800 dark:from-slate-900 dark:via-slate-900 dark:to-slate-800/80 dark:text-white">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
-            <span className="text-xs font-semibold uppercase tracking-wider text-indigo-200">
+            <span className="inline-flex items-center rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-teal-700 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300">
               Faculty Instructor Portal
             </span>
-            <h1 className="text-2xl font-black tracking-tight mt-1">
+            <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-white mt-2">
               Welcome, {faculty.full_name}
             </h1>
-            <p className="text-xs text-indigo-100 mt-1">
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
               {faculty.designation} &bull; Department of {faculty.department} (ID: {faculty.faculty_id})
             </p>
           </div>
@@ -75,7 +75,7 @@ export const FacultyDashboardPage = () => {
                 setSelectedLectureForSwap(null);
                 setIsSwapModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-white/20 hover:bg-white/30 px-3.5 py-2 backdrop-blur text-xs font-bold text-white transition shadow-sm"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 px-3.5 py-2 text-xs font-bold text-white transition shadow-sm dark:bg-teal-600 dark:hover:bg-teal-500"
             >
               <ArrowLeftRight className="h-4 w-4" />
               <span>Lecture Swaps</span>
@@ -85,8 +85,8 @@ export const FacultyDashboardPage = () => {
                 </span>
               )}
             </button>
-            <div className="flex items-center gap-2 rounded-xl bg-white/10 px-3.5 py-2 backdrop-blur text-xs font-semibold">
-              <Calendar className="h-4 w-4 text-indigo-200" />
+            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+              <Calendar className="h-4 w-4 text-teal-600 dark:text-teal-400" />
               <span>{data?.today_day}, {data?.today_date}</span>
             </div>
           </div>
